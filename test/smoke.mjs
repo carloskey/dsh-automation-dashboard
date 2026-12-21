@@ -280,6 +280,14 @@ if (rowNodes.length !== 2) throw new Error('expected two rows')
 if (rowNodes.some(node => node.props['data-transition'] !== '0')) throw new Error('a row should be still on the first render')
 if (rowNodes.some(node => node.props.style['--ds-row-step'] !== '280px')) throw new Error('row step variable missing')
 if (classNames.filter(c => c === 'ds-rowLayer').length !== 2) throw new Error('expected one strip per still row')
+const viewportNodes = nodes.filter(node => node.props.className === 'ds-rowViewport')
+if (viewportNodes.length !== 2) throw new Error('expected two row viewports')
+for (const viewport of viewportNodes) {
+  for (const handler of ['onPointerDown', 'onPointerMove', 'onPointerUp', 'onPointerCancel', 'onClickCapture']) {
+    if (typeof viewport.props[handler] !== 'function') throw new Error('row viewport missing ' + handler)
+  }
+}
+console.log('OK: row viewports expose pointer drag handlers')
 
 // Timeline points: every state must come from real or derived data.
 const pointNodes = nodes.filter(node => node.props.className === 'tl-pt')

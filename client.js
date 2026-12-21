@@ -43,6 +43,12 @@ window.__ModuleLoader__.load({
     const TASK_ROW_HOLD_MS = 5000
     /** One window change: the strip eases a full card, never cutting to blank. */
     const TASK_ROW_GLIDE_MS = 2200
+    /** Duration of the eased snap after a manual swipe or drag. */
+    const TASK_SWIPE_SNAP_MS = 260
+    /** Pointer travel below this is a tap, not a swipe. */
+    const TASK_SWIPE_SLOP = 6
+    /** Drag distance that advances the row by at least one card. */
+    const TASK_SWIPE_MIN = 36
     /** Duration of a card easing from its old row position into the new one. */
     const TASK_FLIP_MS = 460
 
@@ -96,7 +102,7 @@ window.__ModuleLoader__.load({
       rowAll: '其他任务',
       rowRunningEmpty: '当前没有正在运行的任务',
       rowEmpty: '没有其他任务',
-      rowCycleHint: '停留 5 秒后缓缓滑过一张',
+      rowCycleHint: '停留 5 秒后缓缓滑过一张，也可左右拖动',
       hdrTask: '任务',
       hdrLag: '送达延迟',
       hdrVerdict: '判定',
@@ -176,7 +182,7 @@ window.__ModuleLoader__.load({
       rowAll: 'Other tasks',
       rowRunningEmpty: 'Nothing is running right now',
       rowEmpty: 'No other tasks',
-      rowCycleHint: 'Holds 5 s, then eases one card',
+      rowCycleHint: 'Holds 5 s, then eases one card · drag left or right',
       hdrTask: 'Task',
       hdrLag: 'Delivery lag',
       hdrVerdict: 'Verdict',
@@ -312,6 +318,13 @@ window.__ModuleLoader__.load({
       '.ds-rowViewport{position:relative;overflow:hidden;height:114px}',
       '.ds-rowViewport[data-fade="1"]{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent);',
       'mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}',
+      // Scrollable rows can also be dragged manually with mouse, pen or touch.
+      '.ds-row[data-scrollable="1"] .ds-rowViewport{touch-action:pan-y;cursor:grab;',
+      'user-select:none;-webkit-user-select:none}',
+      '.ds-row[data-dragging="1"] .ds-rowViewport{cursor:grabbing}',
+      '.ds-row[data-dragging="1"] .ds-rowViewport{-webkit-mask-image:linear-gradient(90deg,transparent,#000 46px,#000 calc(100% - 46px),transparent);',
+      'mask-image:linear-gradient(90deg,transparent,#000 46px,#000 calc(100% - 46px),transparent)}',
+      '.ds-row[data-snap="1"] .ds-rowTrack{transition:transform ' + TASK_SWIPE_SNAP_MS + 'ms cubic-bezier(.22,.61,.36,1)}',
       // While a window changes, both edges soften: the card leaving dissolves
       // under the left edge and the card arriving dissolves in at the right.
       '.ds-row[data-transition="1"] .ds-rowViewport{',
@@ -332,7 +345,8 @@ window.__ModuleLoader__.load({
       '.ds-rowCard{flex:0 0 var(--ds-task-w);height:114px}',
       '.ds-rowEmpty{display:flex;align-items:center;justify-content:center;height:114px;border-radius:3px;',
       'border:1px dashed var(--ds-line-2);color:var(--ds-t4);font-size:11px;letter-spacing:.06em}',
-      '@media (prefers-reduced-motion:reduce){.ds-rowLayer{animation:none}}',
+      '@media (prefers-reduced-motion:reduce){.ds-rowLayer{animation:none}',
+      '.ds-row[data-snap="1"] .ds-rowTrack{transition:none}}',
       '.ds-cardOuter{--cut:polygon(0 0,calc(100% - 13px) 0,100% 13px,100% 100%,13px 100%,0 calc(100% - 13px));',
       'position:relative;padding:1px;clip-path:var(--cut);',
       'background:var(--ds-card-line);',
@@ -1538,9 +1552,11 @@ window.__ModuleLoader__.load({
      * next window, rides in over it. `--ds-row-step` is the distance both travel,
      * so a card present in both strips keeps its pixel and only the edges fade.
      *
-     * @param {object} props - window index, step, cards, row, phase, clock.
+     * `offset` adds a live pointer-drag displacement to the still strip.
+     *
+     * @param {object} props - window index, step, cards, row, phase, clock, drag offset.
      */
-    function RowLayer({ index, step, cards, row, phase, now, t, openTasks }) {
+    function RowLayer({ index, step, cards, row, phase, now, t, openTasks, offset = 0 }) {
       return h('div', {
         className: 'ds-rowLayer',
         'data-phase': phase === null ? undefined : phase,
@@ -1548,7 +1564,7 @@ window.__ModuleLoader__.load({
       },
         h('div', {
           className: 'ds-rowTrack',
-          style: { transform: 'translate3d(' + (-index * step) + 'px,0,0)' },
+          style: { transform: 'translate3d(' + (-index * step + offset) + 'px,0,0)' },
         }, cards.map(card => h(TaskCard, { key: card.id, card, row, now, t, openTasks }))),
       )
     }
@@ -1561,15 +1577,23 @@ window.__ModuleLoader__.load({
      * incoming strip, already carrying the next window, rides in over it at the
      * same speed: the cards both strips share hold their pixel, so only the two
      * edges cross-fade and the row is never blank. A row that fits its cards has
-     * no timer.
+     * no timer. A scrollable row can also be dragged left or right; the grab
+     * pauses the timer, follows the pointer, and snaps to the nearest card on
+     * release before the hold starts over.
      *
      * @param {object} props - row index, label, cards, empty copy, clock.
      */
     function TaskRow({ row, label, cards, emptyText, hint, now, t, openTasks }) {
       const [cursor, setCursor] = useState({ index: 0, next: null })
       const [visible, setVisible] = useState(0)
+      const [dragging, setDragging] = useState(false)
+      const [dragOffset, setDragOffset] = useState(0)
+      const [snapping, setSnapping] = useState(false)
       const viewportRef = useRef(null)
       const seenRef = useRef(null)
+      const dragRef = useRef(null)
+      const suppressClickRef = useRef(false)
+      const snapTimerRef = useRef(null)
       const reduced = useMemo(() => prefersReducedMotion(), [])
       const count = cards.length
       const step = TASK_CARD_W + TASK_CARD_GAP
@@ -1580,6 +1604,25 @@ window.__ModuleLoader__.load({
       const index = scrollable ? Math.min(cursor.index, lastIndex) : 0
       const next = cursor.next === null ? null : Math.min(cursor.next, lastIndex)
       const nextIndex = current => (current >= lastIndex ? 0 : current + 1)
+
+      // A manual release eases the strip to its snapped window; the flag is on
+      // only for that short transition, so the auto timer and new drags wait for
+      // it. Reduced motion snaps without the ease.
+      const startSnap = () => {
+        if (snapTimerRef.current !== null) {
+          clearTimeout(snapTimerRef.current)
+          snapTimerRef.current = null
+        }
+        if (reduced) {
+          setSnapping(false)
+          return
+        }
+        setSnapping(true)
+        snapTimerRef.current = setTimeout(() => {
+          snapTimerRef.current = null
+          setSnapping(false)
+        }, TASK_SWIPE_SNAP_MS)
+      }
 
       // The row only knows how many cards it shows after it has a width.
       useLayoutEffect(() => {
@@ -1597,7 +1640,7 @@ window.__ModuleLoader__.load({
       // lets a row show more cards than fit, so it runs whether or not the
       // system asks for reduced motion. Reduced motion swaps in place instead.
       useEffect(() => {
-        if (!scrollable || next !== null) return undefined
+        if (!scrollable || next !== null || dragging || snapping) return undefined
         const timer = setTimeout(() => {
           setCursor(current => {
             if (current.next !== null) return current
@@ -1606,7 +1649,7 @@ window.__ModuleLoader__.load({
           })
         }, TASK_ROW_HOLD_MS)
         return () => clearTimeout(timer)
-      }, [scrollable, next, cursor.index, lastIndex, reduced])
+      }, [scrollable, next, cursor.index, lastIndex, reduced, dragging, snapping])
 
       // The glide is a CSS animation; this only retires the outgoing strip once
       // the incoming one has fully covered it.
@@ -1628,8 +1671,8 @@ window.__ModuleLoader__.load({
         const before = new Set(previous === '' ? [] : previous.split('|'))
         const entering = cards.findIndex(card => !before.has(card.id))
         setCursor(current => {
-          // A window change owns the strip until it settles.
-          if (current.next !== null) return current
+          // A window change or a manual drag owns the strip until it settles.
+          if (current.next !== null || dragRef.current !== null) return current
           if (entering < 0) {
             if (current.index <= lastIndex) return current
             return { index: lastIndex, next: null }
@@ -1640,10 +1683,105 @@ window.__ModuleLoader__.load({
         })
       }, [idsKey])
 
+      useEffect(() => () => {
+        if (snapTimerRef.current !== null) clearTimeout(snapTimerRef.current)
+      }, [])
+
+      const startDrag = event => {
+        if (!scrollable || snapping || event.isPrimary === false) return
+        if (event.pointerType === 'mouse' && typeof event.button === 'number' && event.button !== 0) return
+        suppressClickRef.current = false
+        dragRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          axis: null,
+          baseIndex: index,
+          offset: 0,
+        }
+      }
+
+      const moveDrag = event => {
+        const drag = dragRef.current
+        if (drag === null || event.pointerId !== drag.pointerId) return
+        const dx = event.clientX - drag.startX
+        const dy = event.clientY - drag.startY
+        if (drag.axis === null) {
+          if (Math.abs(dx) < TASK_SWIPE_SLOP && Math.abs(dy) < TASK_SWIPE_SLOP) return
+          if (Math.abs(dy) > Math.abs(dx)) {
+            // A vertical gesture belongs to the page scroll, not the row.
+            drag.axis = 'y'
+            return
+          }
+          drag.axis = 'x'
+          // A horizontal grab during an automatic window change takes over from
+          // the incoming window instead of fighting the glide.
+          if (next !== null) {
+            drag.baseIndex = next
+            setCursor({ index: next, next: null })
+          } else {
+            drag.baseIndex = index
+          }
+          try {
+            if (typeof event.currentTarget.setPointerCapture === 'function') {
+              event.currentTarget.setPointerCapture(drag.pointerId)
+            }
+          } catch (failure) { /* pointer capture is optional */ }
+          setDragging(true)
+        }
+        if (drag.axis !== 'x') return
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        let offset = dx
+        // At either end the strip resists instead of exposing blank space.
+        if ((drag.baseIndex <= 0 && offset > 0) || (drag.baseIndex >= lastIndex && offset < 0)) {
+          offset *= 0.35
+        }
+        drag.offset = offset
+        setDragOffset(offset)
+      }
+
+      const endDrag = (event, cancelled) => {
+        const drag = dragRef.current
+        if (drag === null) return
+        if (event && event.pointerId !== undefined && event.pointerId !== drag.pointerId) return
+        dragRef.current = null
+        if (drag.axis !== 'x') return
+        // A drag must not turn into a card click when it ends over a card.
+        suppressClickRef.current = true
+        // A synthesized click can trail the pointerup on touch by a few hundred ms.
+        setTimeout(() => { suppressClickRef.current = false }, 400)
+        const offset = drag.offset
+        const base = Math.max(0, Math.min(lastIndex, drag.baseIndex))
+        let target = base
+        if (!cancelled && Math.abs(offset) >= TASK_SWIPE_MIN) {
+          const direction = offset < 0 ? 1 : -1
+          const moved = Math.max(1, Math.round(Math.abs(offset) / step))
+          target = base + direction * moved
+        }
+        target = Math.max(0, Math.min(lastIndex, target))
+        setDragging(false)
+        setDragOffset(0)
+        setCursor(current => (current.index === target && current.next === null
+          ? current
+          : { index: target, next: null }))
+        if (target !== base || Math.abs(offset) > 0.5) startSnap()
+      }
+
       const layers = []
       if (count > 0) {
-        if (next === null) {
-          layers.push(h(RowLayer, { key: 'still', index, step, cards, row, phase: null, now, t, openTasks }))
+        if (next === null || dragging) {
+          layers.push(h(RowLayer, {
+            key: 'still',
+            index,
+            step,
+            cards,
+            row,
+            phase: null,
+            now,
+            t,
+            openTasks,
+            offset: dragging ? dragOffset : 0,
+          }))
         } else {
           layers.push(h(RowLayer, { key: 'out', index, step, cards, row, phase: 'out', now, t, openTasks }))
           layers.push(h(RowLayer, { key: 'in', index: next, step, cards, row, phase: 'in', now, t, openTasks }))
@@ -1654,7 +1792,9 @@ window.__ModuleLoader__.load({
         className: 'ds-row',
         'data-row': String(row),
         'data-scrollable': scrollable ? '1' : '0',
-        'data-transition': next !== null ? '1' : '0',
+        'data-transition': next !== null && !dragging ? '1' : '0',
+        'data-dragging': dragging ? '1' : '0',
+        'data-snap': snapping ? '1' : '0',
         style: { '--ds-row-step': step + 'px' },
       },
         h('div', { className: 'ds-rowHead' },
@@ -1662,7 +1802,27 @@ window.__ModuleLoader__.load({
           h('span', { className: 'ds-rowCount' }, count > 0 ? String(count) : ''),
           scrollable ? h('span', { className: 'ds-rowHint' }, hint) : null,
         ),
-        h('div', { className: 'ds-rowViewport', ref: viewportRef, 'data-fade': scrollable ? '1' : '0' },
+        h('div', {
+          className: 'ds-rowViewport',
+          ref: viewportRef,
+          'data-fade': scrollable ? '1' : '0',
+          onPointerDown: startDrag,
+          onPointerMove: moveDrag,
+          onPointerUp: event => endDrag(event, false),
+          onPointerCancel: event => endDrag(event, true),
+          onLostPointerCapture: event => {
+            if (dragRef.current !== null) endDrag(event, false)
+          },
+          onClickCapture: event => {
+            if (!suppressClickRef.current) return
+            suppressClickRef.current = false
+            if (typeof event.stopPropagation === 'function') event.stopPropagation()
+            if (typeof event.preventDefault === 'function') event.preventDefault()
+          },
+          onDragStart: event => {
+            if (typeof event.preventDefault === 'function') event.preventDefault()
+          },
+        },
           count === 0 ? h('div', { className: 'ds-rowEmpty' }, emptyText) : layers),
       )
     }

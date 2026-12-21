@@ -83,7 +83,10 @@ entry instead of a failing page.
   two strips share keeps its pixel. The change is therefore continuous — no
   blank frame, no hard cut, no double image. A row that fits its cards never
   moves; under a reduced-motion preference the row still advances, but swaps in
-  place without the glide.
+  place without the glide. A scrollable row can also be dragged left or right
+  with a mouse, pen or touch: a grab pauses the timer and follows the pointer, a
+  release snaps to the nearest card and restarts the five-second hold, and either
+  end resists and springs back.
 
 ## Theme
 
@@ -120,4 +123,3 @@ dsh plugin --profile web add github:carloskey/dsh-automation-dashboard
 ```
 
 No build step, no dependencies, no install script.
-

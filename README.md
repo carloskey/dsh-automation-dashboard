@@ -26,26 +26,39 @@ the same list and either page can be opened without affecting the other.
 
 ## Data source
 
-Only the official schedule service, through its existing Remote endpoints:
+The official schedule service through its existing Remote endpoints, plus a
+read-only, authenticated Host route over target-Session turn/step events:
 
 | Endpoint | Used for |
 |:--|:--|
 | `schedule/catalog` | every Host task: title, rule, `status`, committed `scheduledAt`, `executionActive`, `lastDelivery` |
-| `schedule/history` | that task's saved delivery receipts (`scheduledAt`, `deliveredAt`, `targetSessionId`), limit 20, newest 16 tasks |
+| `schedule/history` | that task's saved delivery receipts (`scheduledAt`, `deliveredAt`, `targetSessionId`), limit 100, newest 16 tasks |
 | `schedule/changed` | refresh when the Host catalog changes |
+| `POST /api/automation-dashboard/metrics` | read-only turn/step/usage facts for the target Sessions named by delivery receipts |
 
-No task store, no cache file and no synthetic data: the plugin is read only and
-adds no Host service. The entry is gated on `schedule/catalog` through
-`ctx.remoteAccess.whenAccess`, so a Peer that may not read the catalog gets no
-entry instead of a failing page.
+No task store, no cache file and no synthetic data. The Host half reads target
+Sessions through `ctx.sessionQuery` and returns only metadata (turn time,
+outcome, steps, token counters); it never returns prompt or tool content. The
+entry is gated on `schedule/catalog` through `ctx.remoteAccess.whenAccess`, so a
+Peer that may not read the catalog gets no entry instead of a failing page.
 
 ## What the page computes
 
-- **Status** — `executionActive` → running; `active` → waiting; `paused` →
-  paused; `ended` → completed. The schedule service records no execution
-  outcome for a delivery (a receipt only confirms the instruction reached the
-  target inbox), so no failure state is shown; a one-line hint under the stats
-  bar says so.
+- **Task status** — schedule `executionActive` → running; `active` → waiting;
+  `paused` → paused; `ended` → completed. The five KPI cells count total,
+  running, due soon (waiting within 30 minutes), waiting, and unscheduled.
+- **Execution facts** — the Host matches each `lastDelivery.messageId` to the
+  target Session's `user/message`, then reads its `turn/start`, `turn/end`,
+  `step/*`, and `assistant/message.usage` events. A running card shows the
+  current turn's elapsed time; a failed turn raises an alert; a running turn
+  older than ten minutes raises a possible-stuck alert. Overdue schedule tasks
+  are marked overdue.
+- **Efficiency and resources** — completed turn durations drive the average
+  duration and seven-day duration trend. `assistant/message.usage` totals feed
+  today's token and API-call readouts only (a completed turn counts on its end
+  day; an open turn counts when it started today). Missing provider usage is
+  shown as `--`, never zero. Alerts come only from target-session facts, never
+  invented.
 - **Fired today** — delivery receipts whose `deliveredAt` falls on today. When
   the catalog is larger than the 16 tasks whose history is read, the readout is
   prefixed with `≥` instead of reporting a partial count as a total.
@@ -55,7 +68,11 @@ entry instead of a failing page.
 - **Next run** — the earliest future `scheduledAt` among `active` tasks, with a
   one-second countdown.
 - **Run log** — one horizontal lane per task, grouped by the window its rule
-  calls for: intraday and daily rules read **today 00:00–24:00**, weekly and
+  calls for, and those groups are tabs: `Intraday · today`, `Monthly · this
+  month`, a one-shot date, and `No schedule · paused / ended`. Each tab carries
+  its lane count; only the selected group's axis, lanes and scan line render,
+  and the selection falls back to the first group if the chosen window
+  disappears. Intraday and daily rules read **today 00:00–24:00**, weekly and
   RRULE rules read **this month**, a one-shot reads its own day. The "now" scan
   line sweeps left to right; a point turns cyan as the line reaches it, green
   once a real receipt matches it, amber if it passed without one, and stays a
@@ -73,20 +90,33 @@ entry instead of a failing page.
   missed run, because retention (30 days / 200 records) cannot prove it ran.
   Paused and ended tasks show real receipts only, because they will not fire
   again.
-- **Task region** — exactly two fixed rows, never a vertical scroll. The first
-  row holds what is executing right now, the second every other task; a task is
-  in exactly one row, so a state change reads as one card travelling between
-  them rather than a copy appearing while another vanishes. When a row holds
-  more cards than fit, it holds still for five seconds, then spends 2.2 s easing
-  one card left: the outgoing strip drifts out under the left edge while the
-  incoming strip fades in from the right, both moving together, so a card the
-  two strips share keeps its pixel. The change is therefore continuous — no
-  blank frame, no hard cut, no double image. A row that fits its cards never
-  moves; under a reduced-motion preference the row still advances, but swaps in
-  place without the glide. A scrollable row can also be dragged left or right
-  with a mouse, pen or touch: a grab pauses the timer and follows the pointer, a
-  release snaps to the nearest card and restarts the five-second hold, and either
-  end resists and springs back.
+- **Running task row** — the left side shows only what is executing right now;
+  the former "other tasks" row is gone. When the row holds more cards than fit,
+  it holds still for five seconds, then spends 2.2 s easing one card left: the
+  outgoing strip drifts out under the left edge while the incoming strip fades
+  in from the right, both moving together, so a card the two strips share keeps
+  its pixel. The change is therefore continuous — no blank frame, no hard cut,
+  no double image. A row that fits its cards never moves; under a reduced-motion
+  preference the row still advances, but swaps in place without the glide. A
+  scrollable row can also be dragged left or right with a mouse, pen or touch.
+- **Running + alerts** — the running-task row and the alerts panel share one
+  row and split the left workspace evenly. Each alert names the affected task
+  before its failure/stuck/overdue reason.
+- **All tasks column** — a right-hand vertical list includes every task,
+  including the running one. Running tasks lead, then every other task by its
+  committed next occurrence (soonest first); paused and ended tasks close the
+  list. Rows are colour-coded: running cyan, a waiting task within 30 minutes of
+  its next occurrence amber (`soon`), later waiting tasks neutral, paused/ended
+  grey, and overdue/failed red. Each row shows the rule, next time (or
+  "no schedule"), a relative countdown, and its status. The column scrolls
+  independently, is sticky on wide screens, and stacks below the main content
+  on narrow screens. Clicking a row opens the official Automation tasks page.
+- **One-screen workspace** — on a desktop viewport the dashboard fits the
+  available height: the left running row + run log and the right all-tasks
+  column stretch to the same bottom edge. The right task list scrolls inside its
+  panel, and the run log keeps its tabs, axis and legend fixed while its lanes
+  area scrolls; the outer page does not grow a second scrollbar. Narrow screens
+  and very short viewports fall back to page scrolling.
 
 ## Theme
 

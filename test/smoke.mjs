@@ -193,6 +193,17 @@ if (snap.records.length !== 3) throw new Error('expected 3 receipts, got ' + sna
 if (!(snap.records[0].deliveredAt >= snap.records[1].deliveredAt)) throw new Error('records not newest-first')
 console.log('history requests:', calls.filter(call => call[0] === 'history').length, 'limit', calls.find(call => call[0] === 'history')[2])
 
+if (typeof snapshot.loadMetrics !== 'function') throw new Error('injected loadMetrics missing')
+globalThis.fetch = async (url, options) => {
+  calls.push(['metrics', url, JSON.parse(options.body).deliveries.length])
+  return { ok: true, json: async () => ({ ok: true, metrics: [], read: null }) }
+}
+const metricResponse = await snapshot.loadMetrics(snap)
+if (!Array.isArray(metricResponse.metrics)) throw new Error('loadMetrics did not return a metrics array')
+const metricCall = calls.find(call => call[0] === 'metrics')
+if (!metricCall || metricCall[1] !== '/api/automation-dashboard/metrics') throw new Error('metrics route missing')
+if (metricCall[2] !== 3) throw new Error('metrics request should include current deliveries and capped history')
+
 // -------------------------------------------------------------- render ----
 
 function flatten(node, out = []) {
@@ -217,12 +228,19 @@ function renderComponent(component, props, seed) {
   return flatten(component(props))
 }
 
-// The page needs its state slots pre-seeded: snapshot, error, now, ref, ref.
+const pageSeed = (snapValue, errorValue, busyValue, metricsValue, nowValue, recordTab) => [
+  snapValue, errorValue, busyValue, metricsValue, nowValue,
+  { current: true }, { current: 0 }, { current: null }, { current: null },
+  { current: null }, { current: null }, { current: null },
+  ...(recordTab === undefined ? [] : [recordTab]),
+]
+
+// The page needs its state slots pre-seeded: snapshot, error, busy, metrics, now, refs.
 const pageProps = { t: snapshot.t, load: snapshot.load, subscribe: snapshot.subscribe }
 const pageTree = renderComponent(
   findPage(),
   pageProps,
-  [snap, null, false, now, { current: true }, { current: 0 }, { current: null }, { current: null }, { current: null }, { current: null }],
+  pageSeed(snap, null, false, null, now),
 )
 
 function findPage() {
@@ -248,40 +266,119 @@ console.log('lanes:', classNames.filter(c => c === 'tl-lane').length,
   'groups:', classNames.filter(c => c === 'tl-group').length)
 
 if (!classNames.includes('ds-stats')) throw new Error('stats bar missing')
-if (classNames.filter(c => c === 'ds-row').length !== 2) throw new Error('expected two fixed task rows')
-if (classNames.filter(c => c === 'ds-rowTrack').length !== 2) throw new Error('expected a track per row')
+if (!classNames.includes('ds-mainGrid')) throw new Error('two-column workspace missing')
+if (!classNames.includes('ds-topRow')) throw new Error('running/alerts row missing')
+if (!classNames.includes('ds-recordsBody')) throw new Error('scrollable records body missing')
+if (!nodes.some(node => typeof node.props.className === 'string' && node.props.className.includes('ds-taskAside'))) throw new Error('all-tasks aside missing')
+if (classNames.filter(c => c === 'ds-row').length !== 1) throw new Error('expected only the running task row')
+if (classNames.filter(c => c === 'ds-rowTrack').length !== 1) throw new Error('expected one running-row track')
 if (!classNames.includes('tl-lane')) throw new Error('timeline lanes missing')
-if (classNames.filter(c => c === 'tl-lane').length !== 5) throw new Error('expected 5 lanes')
-if (classNames.filter(c => c === 'tl-group').length !== 3) throw new Error('expected 3 groups')
+if (classNames.filter(c => c === 'tl-lane').length !== 2) throw new Error('expected the selected group to show its 2 lanes')
+if (classNames.filter(c => c === 'tl-group').length !== 1) throw new Error('expected one selected timeline group')
+const runTabs = nodes.filter(node => node.props.className === 'ds-rtab')
+if (runTabs.length !== 3) throw new Error('expected today, month and unscheduled run-log tabs')
+if (runTabs[0].props['data-on'] !== '1') throw new Error('first run-log tab should be selected by default')
+
+const idleTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, null, now, 'idle'))
+const idleNodes = idleTree.filter(node => node.type !== undefined)
+const idleTabs = idleNodes.filter(node => node.props.className === 'ds-rtab')
+const idleOn = idleTabs.find(node => node.props['data-on'] === '1')
+if (!idleOn || idleOn.children[0].children[0] !== '无排期 · 已暂停 / 已结束') throw new Error('unscheduled run-log tab did not activate')
+if (idleNodes.filter(node => node.props.className === 'tl-lane').length !== 2) throw new Error('unscheduled tab should show its own two lanes')
+if (idleNodes.some(node => node.props.className === 'tl-pt' && node.props['data-s'] === 'future')) throw new Error('unscheduled lanes must not claim future runs')
 
 const allText = pageTree.map(node => (node.type === undefined ? node : (typeof node.children?.[0] === 'string' ? node.children[0] : ''))).join('|')
 if (/<<[a-zA-Z]+>>/.test(JSON.stringify(pageTree.map(n => n.children)))) throw new Error('missing locale key in render')
 
-// Cards: the first row holds only what is executing, the second row the rest.
+// Cards: the left side only holds what is executing; the right list holds all.
 const outerNodes = nodes.filter(node => node.props.className === 'ds-cardOuter ds-rowCard')
 const cardNodes = nodes.filter(node => node.props.className === 'ds-card')
 const byRow = row => outerNodes.filter(node => node.props['data-row'] === String(row))
 console.log('\ncards:', cardNodes.map(node => node.props['data-status']).join(', '))
 console.log('row 0:', byRow(0).map(node => node.props['data-card-id']).join(', ') || '(empty)')
 console.log('row 1:', byRow(1).map(node => node.props['data-card-id']).join(', ') || '(empty)')
-if (cardNodes.length !== 5) throw new Error('expected 5 cards, got ' + cardNodes.length)
-if (outerNodes.length !== 5) throw new Error('expected no repeated cards on the first render')
+if (cardNodes.length !== 1) throw new Error('expected only the running card on the left')
+if (outerNodes.length !== 1) throw new Error('expected no repeated running cards')
 if (byRow(0).length !== 1) throw new Error('row 0 should hold exactly the running task')
 if (byRow(0)[0].props['data-card-id'] !== 'deploy-check') throw new Error('row 0 holds the wrong task')
 if (byRow(0)[0].props['data-running'] !== '1') throw new Error('row 0 card is not marked running')
-if (byRow(1).length !== 4) throw new Error('row 1 should hold the four idle tasks')
-if (byRow(1).some(node => node.props['data-running'] === '1')) throw new Error('row 1 holds a running card')
-if (!cardNodes.some(node => node.props['data-status'] === 'paused')) throw new Error('paused card missing')
-if (!cardNodes.some(node => node.props['data-status'] === 'ended')) throw new Error('ended card missing')
+if (byRow(1).length !== 0) throw new Error('the removed other-tasks row should not render')
+const listRows = nodes.filter(node => node.props.className === 'ds-thRow')
+const listIds = listRows.map(node => node.props['data-task-id'])
+const listTones = listRows.map(node => node.props['data-tone'])
+if (listIds.join(',') !== 'deploy-check,imsva,weekly-report,paused-one,ended-one') {
+  throw new Error('right task list order is wrong: ' + listIds.join(','))
+}
+if (listTones.join(',') !== 'running,waiting,waiting,paused,ended') {
+  throw new Error('right task list tones are wrong: ' + listTones.join(','))
+}
+console.log('OK: right task list includes all tasks, running first, then by next run')
+
+const soonTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, null, now + 100 * 60 * 1000))
+const soonRows = soonTree.filter(node => node.type !== undefined).filter(node => node.props.className === 'ds-thRow')
+const soonTones = soonRows.map(node => node.props['data-tone'])
+if (soonTones.join(',') !== 'running,soon,waiting,paused,ended') {
+  throw new Error('tasks inside the soon window should use the soon tone: ' + soonTones.join(','))
+}
+if (!soonRows[1].children[0].children[1].children[1].children[0].includes('即将执行')) {
+  throw new Error('soon task label missing')
+}
+console.log('OK: waiting tasks within 30 minutes switch to the soon tone')
+
+// Session-backed metrics: running elapsed, failed turns, efficiency, resource.
+const metricResult = {
+  metrics: [
+    {
+      key: 'deploy-check:m1', taskId: 'deploy-check', messageId: 'm1', sessionId: 's1', found: true,
+      running: true, startedAt: now - 5 * 60 * 1000, endedAt: null, durationMs: null,
+      outcome: 'running', steps: 2, apiCalls: 2, toolCalls: 1,
+      tokens: { input: 100, output: 50, total: 150, cacheRead: 20, cacheWrite: 0, reasoning: 5 },
+    },
+    {
+      key: 'ended-one:m4', taskId: 'ended-one', messageId: 'm4', sessionId: 's4', found: true,
+      running: false, startedAt: now - 86400000, endedAt: now - 86400000 + 4000, durationMs: 4000,
+      outcome: 'completed', steps: 1, apiCalls: 1, toolCalls: 0,
+      tokens: { input: 60, output: 40, total: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+    },
+  ],
+  read: null,
+}
+const metricTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, metricResult, now))
+const metricNodes = metricTree.filter(node => node.type !== undefined)
+const metricText = metricTree.filter(node => node.type === undefined).join(' ')
+if (!metricText.includes('已运行 5 分钟')) throw new Error('running elapsed missing')
+if (!metricText.includes('4.0s')) throw new Error('average execution duration missing')
+if (!metricText.includes('今日资源消耗')) throw new Error('today resource label missing')
+if (!metricText.includes('150')) throw new Error('today token total missing')
+if (metricText.includes('250')) throw new Error('yesterday token usage should not enter today total')
+if (!metricText.includes('今日 API 调用 2')) throw new Error('today API call total missing')
+if (metricNodes.some(node => node.props.className === 'ds-alert')) throw new Error('healthy turns should not raise alerts')
+console.log('OK: session metrics feed elapsed time, average duration, tokens and API calls')
+
+const failedResult = {
+  metrics: [{
+    key: 'deploy-check:m1', taskId: 'deploy-check', messageId: 'm1', sessionId: 's1', found: true,
+    running: false, startedAt: now - 6000, endedAt: now - 1000, durationMs: 5000,
+    outcome: 'error', steps: 1, apiCalls: 1, toolCalls: 0, tokens: null,
+  }],
+  read: null,
+}
+const failedMetricTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, failedResult, now))
+const failedMetricText = flatten(failedMetricTree).filter(node => node.type === undefined).join(' ')
+if (!failedMetricText.includes('执行失败')) throw new Error('failed turn alert missing')
+if (!failedMetricText.includes('目标会话 turn 执行失败')) throw new Error('failed turn alert detail missing')
+const failedTaskNode = flatten(failedMetricTree).find(node => node.type !== undefined && node.props.className === 'ds-alertTask')
+if (!failedTaskNode || failedTaskNode.children[0] !== '部署巡检') throw new Error('alert does not name the task')
+console.log('OK: a failed target-session turn raises an alert')
 const trackNode = nodes.find(node => node.props.className === 'ds-rowTrack')
 if (!trackNode || !/translate3d\(0px,0,0\)/.test(trackNode.props.style.transform)) throw new Error('row track should start at offset 0')
 const rowNodes = nodes.filter(node => node.props.className === 'ds-row')
-if (rowNodes.length !== 2) throw new Error('expected two rows')
+if (rowNodes.length !== 1) throw new Error('expected one running row')
 if (rowNodes.some(node => node.props['data-transition'] !== '0')) throw new Error('a row should be still on the first render')
 if (rowNodes.some(node => node.props.style['--ds-row-step'] !== '280px')) throw new Error('row step variable missing')
-if (classNames.filter(c => c === 'ds-rowLayer').length !== 2) throw new Error('expected one strip per still row')
+if (classNames.filter(c => c === 'ds-rowLayer').length !== 1) throw new Error('expected one strip for the running row')
 const viewportNodes = nodes.filter(node => node.props.className === 'ds-rowViewport')
-if (viewportNodes.length !== 2) throw new Error('expected two row viewports')
+if (viewportNodes.length !== 1) throw new Error('expected one row viewport')
 for (const viewport of viewportNodes) {
   for (const handler of ['onPointerDown', 'onPointerMove', 'onPointerUp', 'onPointerCancel', 'onClickCapture']) {
     if (typeof viewport.props[handler] !== 'function') throw new Error('row viewport missing ' + handler)
@@ -313,27 +410,27 @@ const emptyTree = renderComponent(findPage(), {
   t: snapshot.t,
   load: async () => ({ tasks: [], records: [], loadedAt: Date.now() }),
   subscribe: () => () => {},
-}, [{ tasks: [], records: [], loadedAt: Date.now() }, null, false, now, { current: true }, { current: 0 }, { current: null }, false, { current: null }])
+}, pageSeed({ tasks: [], records: [], loadedAt: Date.now() }, null, false, null, now))
 const emptyText = flatten(emptyTree).filter(node => node.type === undefined).join(' ')
 if (!emptyText.includes('官方任务目录为空')) throw new Error('empty task placeholder missing')
 if (!emptyText.includes('暂无送达记录')) throw new Error('empty record placeholder missing')
 console.log('\nOK: empty placeholders render')
 
 // First load must not claim an empty catalog, and a failed first read must not either.
-const loadingTree = renderComponent(findPage(), pageProps, [null, null, true, now, { current: true }, { current: 0 }, { current: null }, false, { current: null }])
+const loadingTree = renderComponent(findPage(), pageProps, pageSeed(null, null, true, null, now))
 const loadingText = flatten(loadingTree).filter(node => node.type === undefined).join(' ')
 if (!loadingText.includes('正在通过官方 schedule RPC 读取任务')) throw new Error('loading block missing')
 if (loadingText.includes('官方任务目录为空')) throw new Error('loading state wrongly claims an empty catalog')
 console.log('OK: first-load block renders without an empty-catalog claim')
 
-const failedTree = renderComponent(findPage(), pageProps, [null, 'schedule/denied', false, now, { current: true }, { current: 0 }, { current: null }, false, { current: null }])
+const failedTree = renderComponent(findPage(), pageProps, pageSeed(null, 'schedule/denied', false, null, now))
 const failedText = flatten(failedTree).filter(node => node.type === undefined).join(' ')
 if (!failedText.includes('读取官方任务数据失败')) throw new Error('failure block missing')
 if (!failedText.includes('schedule/denied')) throw new Error('failure reason missing')
 if (failedText.includes('官方任务目录为空')) throw new Error('failure state wrongly claims an empty catalog')
 console.log('OK: failed first read shows the failure block, not an empty catalog')
 
-const staleTree = renderComponent(findPage(), pageProps, [snap, 'schedule/denied', false, now, { current: true }, { current: 0 }, { current: null }, false, { current: null }])
+const staleTree = renderComponent(findPage(), pageProps, pageSeed(snap, 'schedule/denied', false, null, now))
 const staleText = flatten(staleTree).filter(node => node.type === undefined).join(' ')
 if (!staleText.includes('下面是上一次成功读取的数据')) throw new Error('stale notice missing')
 if (!staleText.includes('部署巡检')) throw new Error('stale read should keep the last data')

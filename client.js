@@ -6,12 +6,13 @@
  * official Automation tasks page keeps its own `schedules` key and its own
  * `sidebar.panellist` id, so both entries coexist in the same list.
  *
- * Data comes only from the official schedule service Remote endpoints:
+ * Task data comes from the official schedule service Remote endpoints:
  *   schedule/catalog  -> every Host task (status, committed next occurrence, execution flag, last receipt)
  *   schedule/history  -> that task's saved delivery receipts (deliveredAt / scheduledAt / target)
- * and from the forwarded `schedule/changed` event for refresh. No task storage
- * is created here, and no value is invented: a task state the service does not
- * record (a delivery's execution success) is never displayed.
+ * and from the forwarded `schedule/changed` event for refresh. Separate,
+ * page-only metrics come from this bundle's read-only Host route over target
+ * Session turn/step/usage events. No task storage is created here and no value
+ * is invented.
  */
 window.__ModuleLoader__.load({
   id: '@carloskey/dsh-automation-dashboard',
@@ -51,6 +52,16 @@ window.__ModuleLoader__.load({
     const TASK_SWIPE_MIN = 36
     /** Duration of a card easing from its old row position into the new one. */
     const TASK_FLIP_MS = 460
+    /** A waiting task this close to its committed occurrence reads as due soon. */
+    const TASK_SOON_MS = 30 * 60 * 1000
+    /** Read-only Host route that derives execution facts from target Sessions. */
+    const METRICS_PATH = '/api/automation-dashboard/metrics'
+    /** Bound the session fan-out one refresh can request. */
+    const METRICS_DELIVERY_CAP = 240
+    /** A running turn older than this is shown as a possible stuck task. */
+    const ALERT_STUCK_MS = 10 * 60 * 1000
+    /** Days in the execution-duration trend sparkline. */
+    const TREND_DAYS = 7
 
     // ---------------------------------------------------------------- copy ---
 
@@ -61,9 +72,38 @@ window.__ModuleLoader__.load({
       todayTriggers: '今日触发',
       todayUnit: '次',
       onTimeRate: '按时送达率',
-      onTimeHint: '官方回执只确认送达，不记录执行成败：此处统计今日送达中「1 分钟内送达」的比例。',
+      onTimeHint: '此处只统计今日送达中「1 分钟内送达」的比例；执行成败另由目标会话 turn 事件判断。',
       nextRun: '下次运行',
+      kpiTotal: '总任务数',
+      kpiRunning: '正在运行',
+      kpiSoon: '即将运行',
+      kpiWaiting: '等待执行',
+      kpiUnscheduled: '无排期',
+      avgDuration: '平均执行时长',
+      avgDurationHint: '来自目标会话 turn 的实际耗时',
+      durationTrend: '耗时趋势',
+      resourceUsage: '今日资源消耗',
+      tokenLabel: 'Token',
+      apiCallsLabel: '今日 API 调用',
+      runningFor: '已运行',
+      alerts: '异常与告警',
+      alertNone: '暂无异常',
+      alertFailed: '执行失败',
+      alertCancelled: '已取消',
+      alertMaxTokens: 'Token 上限',
+      alertInterrupted: '执行中断',
+      alertStuck: '疑似卡死',
+      alertOverdue: '逾期未确认',
+      alertFailedDetail: '目标会话 turn 执行失败',
+      alertCancelledDetail: '目标会话 turn 被取消',
+      alertMaxTokensDetail: '达到输出 token 上限',
+      alertInterruptedDetail: '目标会话执行中断',
+      alertStuckDetail: '已运行超过 10 分钟',
+      alertOverdueDetail: '已过计划时间，暂无送达回执',
+      metricsUnavailable: '会话明细暂不可用',
+      noSessionMetrics: '暂无会话数据',
       tasks: '任务',
+      allTasks: '所有任务',
       records: '运行记录',
       recordsUnit: '条送达回执',
       refresh: '刷新',
@@ -78,7 +118,7 @@ window.__ModuleLoader__.load({
       emptyTasksHint: '在「自动化任务」页创建任务后，这里会自动出现。',
       emptyRecords: '暂无送达记录',
       emptyRecordsHint: '任务首次送达后，回执会出现在这里。',
-      dataHint: '送达回执只确认指令已送达目标会话，不记录执行成败，因此不显示「失败」状态。',
+      dataHint: '任务来自官方 schedule；运行时长、失败告警与 token 来自目标会话的 turn/step 只读事件；回执只确认送达。',
       cappedPrefix: '≥',
       tlToday: '日内 · 今天',
       tlMonth: '月度 · 本月',
@@ -109,6 +149,7 @@ window.__ModuleLoader__.load({
       unknown: '未知',
       statusRunning: '运行中',
       statusWaiting: '等待',
+      statusSoon: '即将执行',
       statusEnded: '完成',
       statusPaused: '暂停',
       statusFailed: '失败',
@@ -130,7 +171,7 @@ window.__ModuleLoader__.load({
       ruleAfter: '延时',
       ruleRrule: '自定义',
       ruleOnce: '单次',
-      note: '数据源：官方 schedule RPC（catalog / history）· 目录变更时与每 60 秒自动刷新 · 只读',
+      note: '数据源：官方 schedule RPC（catalog / history）+ 目标会话只读指标 · 目录变更时与每 60 秒自动刷新 · 只读',
       noData: '无数据',
     }
 
@@ -141,9 +182,38 @@ window.__ModuleLoader__.load({
       todayTriggers: 'Fired today',
       todayUnit: 'runs',
       onTimeRate: 'On-time delivery',
-      onTimeHint: 'A receipt only confirms delivery and records no execution outcome: this is the share of today\'s deliveries that arrived within one minute.',
+      onTimeHint: 'This is only the share of today\'s deliveries that arrived within one minute; execution outcome comes separately from target-session turn events.',
       nextRun: 'Next run',
+      kpiTotal: 'Total tasks',
+      kpiRunning: 'Running',
+      kpiSoon: 'Due soon',
+      kpiWaiting: 'Waiting',
+      kpiUnscheduled: 'Unscheduled',
+      avgDuration: 'Average duration',
+      avgDurationHint: 'Actual target-session turn time',
+      durationTrend: 'Duration trend',
+      resourceUsage: 'Today\'s resource use',
+      tokenLabel: 'Tokens',
+      apiCallsLabel: 'API calls today',
+      runningFor: 'Running for',
+      alerts: 'Alerts',
+      alertNone: 'No alerts',
+      alertFailed: 'Execution failed',
+      alertCancelled: 'Cancelled',
+      alertMaxTokens: 'Token limit',
+      alertInterrupted: 'Interrupted',
+      alertStuck: 'Possibly stuck',
+      alertOverdue: 'Overdue',
+      alertFailedDetail: 'Target-session turn failed',
+      alertCancelledDetail: 'Target-session turn was cancelled',
+      alertMaxTokensDetail: 'Output token limit reached',
+      alertInterruptedDetail: 'Target-session turn was interrupted',
+      alertStuckDetail: 'Running for more than 10 minutes',
+      alertOverdueDetail: 'Past its scheduled time with no receipt',
+      metricsUnavailable: 'Session details are unavailable',
+      noSessionMetrics: 'No session metrics yet',
       tasks: 'Tasks',
+      allTasks: 'All tasks',
       records: 'Run log',
       recordsUnit: 'delivery receipts',
       refresh: 'Refresh',
@@ -158,7 +228,7 @@ window.__ModuleLoader__.load({
       emptyTasksHint: 'Create a task on the Automation tasks page and it appears here.',
       emptyRecords: 'No delivery receipts yet',
       emptyRecordsHint: 'The first delivery of a task shows up here.',
-      dataHint: 'A receipt only confirms the instruction reached its target conversation and records no execution outcome, so no failed state is shown.',
+      dataHint: 'Tasks come from official schedule; run time, failure alerts and tokens come from read-only target-session turn/step events. Receipts confirm delivery only.',
       cappedPrefix: '≥',
       tlToday: 'Intraday · today',
       tlMonth: 'Monthly · this month',
@@ -189,6 +259,7 @@ window.__ModuleLoader__.load({
       unknown: 'Unknown',
       statusRunning: 'Running',
       statusWaiting: 'Waiting',
+      statusSoon: 'Due soon',
       statusEnded: 'Completed',
       statusPaused: 'Paused',
       statusFailed: 'Failed',
@@ -210,7 +281,7 @@ window.__ModuleLoader__.load({
       ruleAfter: 'After',
       ruleRrule: 'Custom',
       ruleOnce: 'Once',
-      note: 'Source: the official schedule RPC (catalog / history). Refreshes on catalog changes and every 60 s. Read only.',
+      note: 'Source: official schedule RPC (catalog / history) plus read-only target-session metrics. Refreshes on catalog changes and every 60 s. Read only.',
       noData: 'No data',
     }
 
@@ -260,9 +331,12 @@ window.__ModuleLoader__.load({
       'linear-gradient(90deg,var(--ds-grid) 1px,transparent 1px);background-size:34px 34px;',
       '-webkit-mask-image:radial-gradient(78% 66% at 50% 16%,#000 28%,transparent 100%);',
       'mask-image:radial-gradient(78% 66% at 50% 16%,#000 28%,transparent 100%)}',
-      '.ds-scroll{position:relative;flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;',
-      'padding:22px clamp(18px,3vw,40px) 40px}',
-      '.ds-inner{display:flex;flex-direction:column;gap:16px;max-width:1080px;margin:0 auto}',
+      '.ds-scroll{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;',
+      'scrollbar-gutter:stable;padding:18px clamp(18px,3vw,40px) 16px}',
+      '.ds-inner{display:flex;flex-direction:column;flex:1;gap:16px;width:100%;height:100%;min-height:0;',
+      'max-width:1280px;margin:0 auto}',
+      '.ds-inner>.ds-head,.ds-inner>.ds-kpis,.ds-inner>.ds-stats,.ds-inner>.ds-hint,.ds-inner>.ds-error,.ds-inner>.ds-note{flex:none}',
+      '.ds-inner>.ds-panel{flex:1;min-height:0}',
 
       '.ds-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}',
       '.ds-brand{display:flex;align-items:center;gap:11px;min-width:0}',
@@ -280,7 +354,19 @@ window.__ModuleLoader__.load({
       '.ds-refresh:disabled{opacity:.45;cursor:default}',
       '.ds-refresh:disabled:hover{color:var(--ds-t3);border-color:var(--ds-line-2)}',
 
-      '.ds-stats{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;',
+      '.ds-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}',
+      '.ds-kpi{display:flex;flex-direction:column;gap:1px;min-width:0;padding:7px 11px;border:1px solid var(--ds-line);',
+      'border-left:2px solid var(--ds-tone,var(--ds-t3));border-radius:2px;background:var(--ds-card-1)}',
+      '.ds-kpi[data-tone="total"]{--ds-tone:var(--ds-cyan)}',
+      '.ds-kpi[data-tone="running"]{--ds-tone:var(--ds-cyan);background:var(--ds-run-wash)}',
+      '.ds-kpi[data-tone="soon"]{--ds-tone:var(--ds-amber)}',
+      '.ds-kpi[data-tone="waiting"]{--ds-tone:var(--ds-t3)}',
+      '.ds-kpi[data-tone="unscheduled"]{--ds-tone:var(--ds-slate)}',
+      '.ds-kpiLabel{font-size:9px;line-height:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--ds-t3);',
+      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ds-kpiValue{font-family:var(--ds-mono);font-size:18px;line-height:22px;font-weight:600;color:var(--ds-t1);',
+      'font-variant-numeric:tabular-nums}',
+      '.ds-stats{position:relative;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;',
       'padding:14px 16px 13px;border:1px solid var(--ds-line);border-radius:3px;',
       'background:linear-gradient(180deg,var(--ds-panel-1),var(--ds-panel-2))}',
       '.ds-stats::before{content:"";position:absolute;left:16px;right:16px;top:-1px;height:1px;',
@@ -292,6 +378,7 @@ window.__ModuleLoader__.load({
       '.ds-statValue{display:flex;align-items:baseline;gap:6px;font-family:var(--ds-mono);min-width:0}',
       '.ds-num{font-size:27px;line-height:1.05;font-weight:600;color:var(--ds-t1);font-variant-numeric:tabular-nums;',
       'text-shadow:0 0 18px var(--ds-num-glow)}',
+      '.ds-num.ds-numSmall{font-size:21px}',
       '.ds-num.ds-countdown{font-size:24px;letter-spacing:.03em}',
       '.ds-unit{font-size:10px;line-height:14px;letter-spacing:.08em;color:var(--ds-t4);text-transform:uppercase}',
       '.ds-statRow{display:flex;align-items:center;gap:10px;min-width:0}',
@@ -300,6 +387,9 @@ window.__ModuleLoader__.load({
       '.ds-tick{width:4px;height:11px;border-radius:1px;background:var(--ds-line)}',
       '.ds-tick[data-on="1"]{background:var(--ds-cyan);box-shadow:0 0 6px var(--ds-cyan-glow)}',
       '.ds-statSub{font-size:10px;line-height:14px;color:var(--ds-t4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ds-trend{display:flex;align-items:flex-end;gap:2px;flex:1;min-width:38px;max-width:82px;height:22px;margin-left:auto}',
+      '.ds-trendBar{flex:1;min-width:3px;border-radius:1px;background:var(--ds-cyan);opacity:.85}',
+      '.ds-trendBar[data-on="0"]{background:var(--ds-line);opacity:.55}',
 
       '.ds-section{display:flex;align-items:center;gap:9px;padding:2px 1px 0}',
       '.ds-sectionTitle{margin:0;font-size:10px;line-height:14px;letter-spacing:.17em;text-transform:uppercase;color:var(--ds-t3)}',
@@ -391,7 +481,7 @@ window.__ModuleLoader__.load({
       '.tl-tick{position:absolute;top:4px;bottom:0;width:1px;background:var(--ds-line-soft)}',
       '.tl-tlabel{position:absolute;top:0;transform:translateX(-50%);font-family:var(--ds-mono);font-size:9.5px;',
       'line-height:12px;color:var(--ds-t4)}',
-      '.tl-body{position:relative}',
+      '.tl-body{position:relative;flex:1;min-height:0;overflow:auto}',
       '.tl-lane{display:flex;align-items:center;height:40px;border-bottom:1px solid var(--ds-line-soft)}',
       '.tl-lane:last-child{border-bottom:none}',
       '.tl-name{width:176px;flex:none;padding-right:14px;min-width:0}',
@@ -459,9 +549,109 @@ window.__ModuleLoader__.load({
       'border:1px solid var(--ds-magenta);background:transparent;color:var(--ds-err-text-2);cursor:pointer}',
       '.ds-errorRetry:hover{background:var(--ds-magenta-glow)}',
       '.ds-note{font-size:10.5px;line-height:16px;color:var(--ds-t4)}',
+      '.ds-mainGrid{display:grid;grid-template-columns:minmax(0,1fr) 292px;gap:16px;align-items:stretch;',
+      'flex:1;min-height:0}',
+      '.ds-mainCol{display:flex;flex-direction:column;gap:16px;min-width:0;min-height:0}',
+      '.ds-mainCol>.ds-cardsWrap{flex:none}',
+      '.ds-mainCol>.ds-panel{flex:1;min-height:0;overflow:hidden}',
+      '.ds-mainCol>.ds-alertPanel{flex:none;overflow:hidden}',
+      '.ds-mainCol>.ds-topRow{flex:none}',
+      '.ds-topRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;',
+      'align-items:stretch;min-width:0}',
+      '.ds-topRow>.ds-cardsWrap,.ds-topRow>.ds-alertPanel{min-width:0}',
+      '.ds-alertHead{display:flex;align-items:center;gap:8px}',
+      '.ds-alertHead .ds-alertTitle{font-size:10px;line-height:14px;letter-spacing:.17em;text-transform:uppercase;color:var(--ds-t3)}',
+      '.ds-alertCount{font-family:var(--ds-mono);font-size:10px;line-height:14px;color:var(--ds-amber)}',
+      '.ds-alertList{display:flex;flex-direction:column;gap:4px;max-height:88px;overflow:auto;padding-right:2px}',
+      '.ds-alert{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:10px;line-height:15px}',
+      '.ds-alertDot{width:5px;height:5px;border-radius:50%;flex:none;background:var(--ds-amber);',
+      'box-shadow:0 0 6px var(--ds-amber-glow)}',
+      '.ds-alert[data-level="error"] .ds-alertDot{background:var(--ds-red);box-shadow:0 0 6px var(--ds-red-glow)}',
+      '.ds-alertTask{flex:0 1 auto;max-width:42%;font-size:10.5px;line-height:15px;color:var(--ds-t1);',
+      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ds-alertName{flex:none;color:var(--ds-t2)}',
+      '.ds-alert[data-level="error"] .ds-alertName{color:var(--ds-red)}',
+      '.ds-alertDetail{min-width:0;color:var(--ds-t4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ds-emptyTight{padding:2px 0;font-size:11px;line-height:16px}',
+      '.ds-elapsed{margin-left:auto;font-family:var(--ds-mono);font-size:9.5px;line-height:14px;color:var(--ds-cyan);',
+      'white-space:nowrap}',
+      '.ds-recordsBody{display:flex;flex-direction:column;flex:1;min-height:0}',
+      '.ds-recordsBody>.ds-rtabs,.ds-recordsBody>.tl-legend{flex:none}',
+      '.ds-recordsBody>.tl-group{flex:1;min-height:0;display:flex;flex-direction:column}',
+      '.ds-taskAside{position:static;align-self:stretch;min-height:0;max-height:none;overflow:hidden;',
+      'display:flex;flex-direction:column}',
+      '.ds-taskList{display:flex;flex-direction:column;gap:6px;min-height:0;flex:1;overflow:auto;padding-right:2px}',
+      '.ds-thRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;',
+      'padding:7px 9px;border:1px solid var(--ds-line);border-left:2px solid var(--ds-tone,var(--ds-t3));',
+      'border-radius:2px;background:var(--ds-card-1);--ds-tone:var(--ds-t3);',
+      'transition:border-color .18s ease,background .18s ease}',
+      '.ds-thRow:hover{border-color:var(--ds-line-3);border-left-color:var(--ds-tone)}',
+      '.ds-thRow[data-tone="running"]{--ds-tone:var(--ds-cyan);background:var(--ds-run-wash)}',
+      '.ds-thRow[data-tone="soon"]{--ds-tone:var(--ds-amber)}',
+      '.ds-thRow[data-tone="waiting"]{--ds-tone:var(--ds-t3)}',
+      '.ds-thRow[data-tone="paused"],.ds-thRow[data-tone="ended"]{--ds-tone:var(--ds-slate)}',
+      '.ds-thRow[data-tone="overdue"],.ds-thRow[data-tone="failed"]{--ds-tone:var(--ds-red)}',
+      '.ds-thRow[data-linkable="1"]{cursor:pointer}',
+      '.ds-thRow:focus-visible{outline:1px solid var(--ds-cyan);outline-offset:1px}',
+      '.ds-thMain{display:flex;flex-direction:column;gap:3px;min-width:0}',
+      '.ds-thTop{display:flex;align-items:center;gap:6px;min-width:0}',
+      '.ds-thDot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--ds-tone);',
+      'box-shadow:0 0 7px var(--ds-tone)}',
+      '.ds-thTitle{font-size:11.5px;line-height:16px;color:var(--ds-t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
+      '.ds-thMeta{display:flex;align-items:center;gap:7px;min-width:0;padding-left:12px}',
+      '.ds-thRule{font-family:var(--ds-mono);font-size:8.5px;line-height:13px;color:var(--ds-t4);',
+      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
+      '.ds-thStatus{flex:none;margin-left:auto;font-size:8.5px;line-height:13px;padding:0 5px;',
+      'border:1px solid var(--ds-tone);border-radius:2px;color:var(--ds-tone)}',
+      '.ds-thRight{display:flex;flex-direction:column;align-items:flex-end;gap:2px;min-width:0;font-family:var(--ds-mono)}',
+      '.ds-thClock{font-size:9.5px;line-height:13px;color:var(--ds-t2);white-space:nowrap}',
+      '.ds-thRel{font-size:8.5px;line-height:13px;color:var(--ds-t4);white-space:nowrap}',
+      '.ds-thRel[data-overdue="1"]{color:var(--ds-red)}',
+      '@media (max-width:980px){',
+      '.ds-scroll{overflow:auto}',
+      '.ds-inner{flex:none;height:auto;min-height:100%}',
+      '.ds-mainGrid{grid-template-columns:1fr}',
+      '.ds-mainGrid{flex:none;min-height:0}',
+      '.ds-mainCol>.ds-panel{flex:none;overflow:visible}',
+      '.ds-taskAside{position:static;max-height:none;height:auto}',
+      '.ds-taskList{max-height:360px}',
+      '.ds-recordsBody{flex:none}',
+      '.ds-recordsBody>.tl-group{flex:none;min-height:0}',
+      '.tl-body{overflow:visible}',
+      '}',
+      '@media (max-height:700px) and (min-width:981px){',
+      '.ds-scroll{overflow:auto}',
+      '.ds-inner{flex:none;height:auto;min-height:100%}',
+      '.ds-mainGrid{flex:none;min-height:520px}',
+      '.ds-mainCol>.ds-panel{flex:none;overflow:visible}',
+      '.ds-taskAside{max-height:none;height:auto}',
+      '.ds-taskList{max-height:360px}',
+      '.ds-recordsBody{flex:none}',
+      '.ds-recordsBody>.tl-group{flex:none;min-height:0}',
+      '.tl-body{overflow:visible}',
+      '}',
+      '.ds-rtabs{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin:2px 0 12px;',
+      'border-bottom:1px solid var(--ds-line);padding-bottom:7px}',
+      '.ds-rtab{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:2px;padding:4px 9px;',
+      'background:transparent;color:var(--ds-t3);font:inherit;font-size:10px;line-height:16px;',
+      'letter-spacing:.1em;text-transform:uppercase;cursor:pointer;',
+      'transition:color .18s ease,background .18s ease,box-shadow .18s ease}',
+      '.ds-rtab:hover{color:var(--ds-t2)}',
+      '.ds-rtab[data-on="1"]{background:var(--ds-run-wash);color:var(--ds-t1);',
+      'box-shadow:inset 0 0 0 1px var(--ds-line-2)}',
+      '.ds-rtab:focus-visible{outline:1px solid var(--ds-cyan);outline-offset:1px}',
+      '.ds-rtabCount{font-family:var(--ds-mono);font-size:9px;line-height:16px;color:var(--ds-t4)}',
+      '.ds-rtab[data-on="1"] .ds-rtabCount{color:var(--ds-cyan)}',
+
+      '@media (max-width:1100px){',
+      '.ds-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}',
+      '.ds-stats{grid-template-columns:repeat(3,minmax(0,1fr))}',
+      '}',
 
       '@media (max-width:720px){',
+      '.ds-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}',
       '.ds-stats{grid-template-columns:1fr;gap:10px}',
+      '.ds-topRow{grid-template-columns:1fr}',
       '.ds-stat{padding-left:0}',
       '.ds-stat+.ds-stat{border-left:none;border-top:1px solid var(--ds-line);padding-top:10px}',
       '.ds-rec{grid-template-columns:70px minmax(0,1fr) 56px 40px;gap:8px}',
@@ -1245,6 +1435,64 @@ window.__ModuleLoader__.load({
       return page.records
     }
 
+    /** Stable lookup key for one delivery's target-session metric. */
+    function metricKey(taskId, messageId) {
+      return String(taskId) + '\u0000' + String(messageId || '')
+    }
+
+    /**
+     * Build the bounded set of deliveries whose target-session turn facts the
+     * Host should read. Current last deliveries come first so every running
+     * task is represented even when the history fan-out is capped.
+     */
+    function buildMetricDeliveries(snap) {
+      if (snap === null || snap === undefined) return []
+      const byKey = new Map()
+      const add = (taskId, title, messageId, sessionId) => {
+        if (typeof taskId !== 'string' || typeof messageId !== 'string' || typeof sessionId !== 'string') return
+        if (taskId === '' || messageId === '' || sessionId === '') return
+        const key = metricKey(taskId, messageId)
+        if (byKey.has(key)) return
+        byKey.set(key, { key, taskId, title: title || '', messageId, sessionId })
+      }
+      const orderedTasks = (Array.isArray(snap.tasks) ? snap.tasks : []).slice().sort((left, right) => {
+        const running = (right.executionActive === true ? 1 : 0) - (left.executionActive === true ? 1 : 0)
+        if (running !== 0) return running
+        return timeOf(right.lastDelivery && right.lastDelivery.deliveredAt) - timeOf(left.lastDelivery && left.lastDelivery.deliveredAt)
+      })
+      for (const task of orderedTasks) {
+        const last = task.lastDelivery
+        if (last === null || typeof last !== 'object') continue
+        add(task.id, task.title, last.messageId, last.targetSessionId || sessionOf(task))
+        if (byKey.size >= METRICS_DELIVERY_CAP) break
+      }
+      if (byKey.size < METRICS_DELIVERY_CAP) {
+        for (const record of Array.isArray(snap.records) ? snap.records : []) {
+          add(record.taskId, record.title, record.messageId, record.targetSessionId)
+          if (byKey.size >= METRICS_DELIVERY_CAP) break
+        }
+      }
+      return Array.from(byKey.values())
+    }
+
+    /** Ask this bundle's Host half for the bounded target-session metrics. */
+    async function readMetricsFromHost(snap) {
+      const deliveries = buildMetricDeliveries(snap)
+      if (deliveries.length === 0) return { metrics: [], read: null }
+      const response = await fetch(METRICS_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deliveries }),
+        credentials: 'same-origin',
+      })
+      if (!response.ok) throw new Error('metric read failed with HTTP ' + response.status)
+      const body = await response.json()
+      if (body === null || typeof body !== 'object' || body.ok !== true || !Array.isArray(body.metrics)) {
+        throw new Error('metric read returned an invalid payload')
+      }
+      return { metrics: body.metrics, read: body.read || null }
+    }
+
     /**
      * One consistent read of the official catalog plus its recent receipts.
      * @param {object} remote - the Client `remote` service.
@@ -1372,6 +1620,10 @@ window.__ModuleLoader__.load({
           at: Number.isFinite(at) ? at : null,
           lastAt: Number.isFinite(last) ? last : null,
           sessionId: sessionOf(task),
+          messageId: task.lastDelivery && task.lastDelivery.messageId ? task.lastDelivery.messageId : null,
+          targetSessionId: task.lastDelivery && task.lastDelivery.targetSessionId
+            ? task.lastDelivery.targetSessionId
+            : sessionOf(task),
         }
       }).sort((a, b) => {
         const rank = STATUS_RANK[a.status] - STATUS_RANK[b.status]
@@ -1470,6 +1722,29 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Compact count for token/API readouts without losing the order of magnitude. */
+    function compactCount(value) {
+      if (!Number.isFinite(value)) return '--'
+      if (value >= 1000000000) return (value / 1000000000).toFixed(1) + 'B'
+      if (value >= 1000000) return (value / 1000000).toFixed(1) + 'M'
+      if (value >= 1000) return (value / 1000).toFixed(1) + 'k'
+      return String(Math.round(value))
+    }
+
+    /** Seven-day sparkline for execution duration; absent days keep a baseline tick. */
+    function TrendBars({ values, label }) {
+      const clean = values.map(value => Number.isFinite(value) ? value : null)
+      const peak = Math.max(1, ...clean.filter(value => value !== null))
+      return h('div', { className: 'ds-trend', title: label, 'aria-hidden': true },
+        clean.map((value, index) => h('span', {
+          key: index,
+          className: 'ds-trendBar',
+          'data-on': value === null ? '0' : '1',
+          style: { height: value === null ? '2px' : Math.max(10, Math.round((value / peak) * 100)) + '%' },
+        })),
+      )
+    }
+
     function TaskCard({ card, row, now, t, openTasks }) {
       const statusKey = STATUS_LABEL[card.status] || 'statusWaiting'
       const due = card.at
@@ -1484,6 +1759,12 @@ window.__ModuleLoader__.load({
       }
       const linked = typeof openTasks === 'function'
       const open = () => { try { openTasks() } catch (failure) { /* panel unavailable */ } }
+      const metric = card.metric && card.metric.found ? card.metric : null
+      const elapsed = card.status === 'running'
+        ? (metric !== null && typeof metric.startedAt === 'number'
+          ? Math.max(0, now - metric.startedAt)
+          : null)
+        : null
       return h('div', {
         className: 'ds-cardOuter ds-rowCard',
         'data-card-id': card.id,
@@ -1513,6 +1794,8 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ds-k' }, t('nextLabel')),
             h('span', { className: 'ds-v' }, due === null ? t('noNext') : dayClock(due)),
             relText ? h('span', { className: 'ds-rel', 'data-overdue': overdue ? '1' : '0' }, relText) : null,
+            elapsed === null ? null : h('span', { className: 'ds-elapsed' },
+              t('runningFor') + ' ' + spanText(elapsed, t)),
           ),
         ),
       )
@@ -1524,6 +1807,85 @@ window.__ModuleLoader__.load({
         count ? h('span', { className: 'ds-sectionCount' }, count) : null,
         h('span', { className: 'ds-sectionRule', 'aria-hidden': true }),
       )
+    }
+
+    /** Tone for one row of the right-hand all-task column. */
+    function listTone(card, now) {
+      if (card.status === 'waiting') {
+        if (card.at !== null && card.at <= now) return 'overdue'
+        if (card.at !== null && card.at - now <= TASK_SOON_MS) return 'soon'
+      }
+      return card.status
+    }
+
+    /**
+     * The compact, always-visible task column.
+     *
+     * Running tasks lead; every other task follows by its committed next
+     * occurrence (soonest first); paused and ended tasks close the list.
+     */
+    function TaskList({ cards, now, t, openTasks }) {
+      const rank = card => card.status === 'running' ? 0
+        : card.status === 'waiting' || card.status === 'failed' ? 1
+          : card.status === 'paused' ? 2 : 3
+      const sorted = cards.slice().sort((left, right) => {
+        const byRank = rank(left) - rank(right)
+        if (byRank !== 0) return byRank
+        const leftAt = left.at === null ? Infinity : left.at
+        const rightAt = right.at === null ? Infinity : right.at
+        if (leftAt !== rightAt) return leftAt - rightAt
+        return String(left.title).localeCompare(String(right.title))
+      })
+      if (sorted.length === 0) {
+        return h('div', { className: 'ds-empty' }, t('emptyTasks'))
+      }
+      return h('div', { className: 'ds-taskList', role: 'list' }, sorted.map(card => {
+        const tone = listTone(card, now)
+        const due = card.at
+        const remaining = due === null ? null : due - now
+        const active = card.status === 'running' || card.status === 'waiting' || card.status === 'failed'
+        const hasNext = active && due !== null
+        const label = tone === 'soon' ? t('statusSoon')
+          : tone === 'overdue' ? t('overdue')
+            : t(STATUS_LABEL[card.status] || 'statusWaiting')
+        let relText = ''
+        if (hasNext && remaining !== null) {
+          relText = remaining > 0 ? t('relIn') + ' ' + spanText(remaining, t) : t('overdue')
+        }
+        const linked = typeof openTasks === 'function'
+        const open = () => { try { openTasks() } catch (failure) { /* panel unavailable */ } }
+        return h('div', {
+          key: card.id,
+          className: 'ds-thRow',
+          'data-tone': tone,
+          'data-task-id': card.id,
+          'data-linkable': linked ? '1' : '0',
+          role: linked ? 'button' : 'listitem',
+          tabIndex: linked ? 0 : undefined,
+          title: linked ? t('openTask') : undefined,
+          onClick: linked ? open : undefined,
+          onKeyDown: linked ? event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            open()
+          } : undefined,
+        },
+          h('div', { className: 'ds-thMain' },
+            h('div', { className: 'ds-thTop' },
+              h('span', { className: 'ds-thDot', 'aria-hidden': true }),
+              h('span', { className: 'ds-thTitle', title: card.title }, card.title),
+            ),
+            h('div', { className: 'ds-thMeta' },
+              h('span', { className: 'ds-thRule', title: card.rule }, card.rule),
+              h('span', { className: 'ds-thStatus' }, label),
+            ),
+          ),
+          h('div', { className: 'ds-thRight' },
+            h('span', { className: 'ds-thClock' }, hasNext ? dayClock(due) : t('noNext')),
+            relText === '' ? null : h('span', { className: 'ds-thRel', 'data-overdue': tone === 'overdue' ? '1' : '0' }, relText),
+          ),
+        )
+      }))
     }
 
     /** How many fixed-width cards fit a row, and how far one step moves it. */
@@ -1899,7 +2261,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function TimelineGroup({ group, now, t, openSession }) {
+    function TimelineGroup({ group, now, t, openSession, showTitle = true }) {
       const label = groupLabel(group, now, t)
       const inWindow = now >= group.start && now < group.end
       // Red for one minute after the line crosses a committed occurrence.
@@ -1908,7 +2270,7 @@ window.__ModuleLoader__.load({
       const stamp = group.unit === 'month' ? dayClock(now).split(' ')[0] : clock(now)
       return h('div', { className: 'tl-group' },
         h('div', { className: 'tl-ghead' },
-          h('span', { className: 'tl-gtitle' }, label.title),
+          showTitle ? h('span', { className: 'tl-gtitle' }, label.title) : null,
           h('span', { className: 'tl-gsub' }, label.sub),
           inWindow ? h('span', { className: 'tl-now' }, t('nowLabel') + ' ' + stamp) : null,
         ),
@@ -1953,13 +2315,16 @@ window.__ModuleLoader__.load({
       const [snap, setSnap] = useState(null)
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
+      const [metrics, setMetrics] = useState(null)
       const [now, setNow] = useState(() => Date.now())
       const aliveRef = useRef(true)
       const requestRef = useRef(0)
+      const metricsRequestRef = useRef(0)
       const burstRef = useRef(null)
       const cardsWrapRef = useRef(null)
       const layoutRef = useRef(null)
       const pendingRef = useRef(null)
+      const [recordTab, setRecordTab] = useState(null)
 
       /**
        * Read the catalog and its receipts.
@@ -1975,6 +2340,17 @@ window.__ModuleLoader__.load({
           if (!aliveRef.current || seq !== requestRef.current) return
           setSnap(next)
           setError(null)
+          if (typeof props.loadMetrics === 'function') {
+            const metricSeq = metricsRequestRef.current + 1
+            metricsRequestRef.current = metricSeq
+            void props.loadMetrics(next).then(result => {
+              if (!aliveRef.current || metricSeq !== metricsRequestRef.current) return
+              setMetrics(result)
+            }).catch(() => {
+              if (!aliveRef.current || metricSeq !== metricsRequestRef.current) return
+              setMetrics(null)
+            })
+          }
         } catch (failure) {
           if (!aliveRef.current || seq !== requestRef.current) return
           const message = failure && failure.message ? failure.message : String(failure || 'unknown')
@@ -2012,12 +2388,123 @@ window.__ModuleLoader__.load({
       }, [props, refresh, schedule])
 
       const view = useMemo(() => buildView(snap, now, t), [snap, now, t])
+      const metricByKey = useMemo(() => {
+        const map = new Map()
+        const rows = metrics && Array.isArray(metrics.metrics) ? metrics.metrics : []
+        for (const row of rows) {
+          if (row === null || typeof row !== 'object') continue
+          if (typeof row.taskId !== 'string' || typeof row.messageId !== 'string') continue
+          map.set(metricKey(row.taskId, row.messageId), row)
+        }
+        return map
+      }, [metrics])
+      const runningCards = useMemo(() => view.running.map(card => ({
+        ...card,
+        metric: card.messageId === null ? null : metricByKey.get(metricKey(card.id, card.messageId)) || null,
+      })), [view.running, metricByKey])
+      const kpi = useMemo(() => {
+        let running = 0
+        let soon = 0
+        let waiting = 0
+        let unscheduled = 0
+        for (const card of view.cards) {
+          if (card.status === 'running') running += 1
+          else if (card.status === 'waiting') {
+            if (card.at !== null && card.at > now && card.at - now <= TASK_SOON_MS) soon += 1
+            else waiting += 1
+          } else if (card.status === 'paused' || card.status === 'ended') unscheduled += 1
+        }
+        return { total: view.cards.length, running, soon, waiting, unscheduled }
+      }, [view.cards, now])
+      const alerts = useMemo(() => {
+        const list = []
+        const push = (key, level, title, detail, at, rank, taskTitle) => {
+          list.push({ key, level, title, detail, rank, taskTitle, at: Number.isFinite(at) ? at : 0 })
+        }
+        for (const card of view.cards) {
+          const metric = card.messageId === null
+            ? null
+            : metricByKey.get(metricKey(card.id, card.messageId)) || null
+          if (metric !== null && metric.found) {
+            if (metric.outcome === 'error') {
+              push(card.id + ':failed', 'error', t('alertFailed'), t('alertFailedDetail'), metric.endedAt, 0, card.title)
+            } else if (metric.outcome === 'interrupted') {
+              push(card.id + ':interrupted', 'error', t('alertInterrupted'), t('alertInterruptedDetail'), metric.endedAt, 1, card.title)
+            } else if (metric.outcome === 'aborted') {
+              push(card.id + ':aborted', 'warn', t('alertCancelled'), t('alertCancelledDetail'), metric.endedAt, 2, card.title)
+            } else if (metric.outcome === 'max-tokens') {
+              push(card.id + ':max-tokens', 'warn', t('alertMaxTokens'), t('alertMaxTokensDetail'), metric.endedAt, 3, card.title)
+            } else if (metric.running && typeof metric.startedAt === 'number' && now - metric.startedAt > ALERT_STUCK_MS) {
+              push(card.id + ':stuck', 'warn', t('alertStuck'), t('alertStuckDetail'), metric.startedAt, 4, card.title)
+            }
+          }
+          if (card.status === 'waiting' && card.at !== null && card.at <= now) {
+            push(card.id + ':overdue', 'warn', t('alertOverdue'), t('alertOverdueDetail'), card.at, 5, card.title)
+          }
+        }
+        list.sort((left, right) => left.rank - right.rank || right.at - left.at)
+        return list
+      }, [view.cards, metricByKey, now, t])
+      const efficiency = useMemo(() => {
+        const rows = metrics && Array.isArray(metrics.metrics) ? metrics.metrics : []
+        const completed = rows.filter(row => row && row.found && Number.isFinite(row.durationMs) && Number.isFinite(row.endedAt))
+        const avg = completed.length === 0
+          ? null
+          : completed.reduce((sum, row) => sum + row.durationMs, 0) / completed.length
+        const today = startOfDay(now)
+        const buckets = new Map()
+        for (const row of completed) {
+          const day = startOfDay(row.endedAt)
+          let bucket = buckets.get(day)
+          if (bucket === undefined) {
+            bucket = { sum: 0, count: 0 }
+            buckets.set(day, bucket)
+          }
+          bucket.sum += row.durationMs
+          bucket.count += 1
+        }
+        const trend = []
+        for (let index = TREND_DAYS - 1; index >= 0; index -= 1) {
+          const bucket = buckets.get(today - index * DAY_MS)
+          trend.push(bucket && bucket.count > 0 ? bucket.sum / bucket.count : null)
+        }
+        return { avg, count: completed.length, trend }
+      }, [metrics, now])
+      const resource = useMemo(() => {
+        const rows = metrics && Array.isArray(metrics.metrics) ? metrics.metrics : []
+        const todayStart = startOfDay(now)
+        const todayEnd = todayStart + DAY_MS
+        let tokens = 0
+        let tokenRows = 0
+        let apiCalls = 0
+        let steps = 0
+        let toolCalls = 0
+        for (const row of rows) {
+          if (!row || !row.found) continue
+          const at = Number.isFinite(row.endedAt)
+            ? row.endedAt
+            : (Number.isFinite(row.startedAt) ? row.startedAt : null)
+          if (at === null || at < todayStart || at >= todayEnd) continue
+          if (row.tokens !== null && typeof row.tokens === 'object') {
+            const total = Number.isFinite(row.tokens.total)
+              ? row.tokens.total
+              : (Number.isFinite(row.tokens.input) ? row.tokens.input : 0) + (Number.isFinite(row.tokens.output) ? row.tokens.output : 0)
+            tokens += total
+            tokenRows += 1
+          }
+          if (Number.isFinite(row.apiCalls)) apiCalls += row.apiCalls
+          if (Number.isFinite(row.steps)) steps += row.steps
+          if (Number.isFinite(row.toolCalls)) toolCalls += row.toolCalls
+        }
+        return { tokens: tokenRows > 0 ? tokens : null, tokenRows, apiCalls, steps, toolCalls }
+      }, [metrics, now])
       const ready = snap !== null
       // Lane geometry is expanded once per window: the day and month keys only
       // change at their boundary, while each point's colour follows the clock.
       const dayKey = startOfDay(now)
       const monthKey = new Date(now).getFullYear() * 12 + new Date(now).getMonth()
       const timeline = useMemo(() => buildTimeline(snap, now, t), [snap, dayKey, monthKey, t])
+      const selectedGroup = timeline.groups.find(group => group.key === recordTab) || timeline.groups[0] || null
       // A card that changes row is a new element under a new parent, so the
       // browser has nothing to transition. Replay its previous box as a
       // transform and ease that to zero: the card appears to travel between the
@@ -2101,6 +2588,24 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      const kpiCards = [
+        ['kpiTotal', 'total', kpi.total],
+        ['kpiRunning', 'running', kpi.running],
+        ['kpiSoon', 'soon', kpi.soon],
+        ['kpiWaiting', 'waiting', kpi.waiting],
+        ['kpiUnscheduled', 'unscheduled', kpi.unscheduled],
+      ]
+      const kpiBar = h('div', { className: 'ds-kpis' },
+        kpiCards.map(([key, tone, value]) => h('div', {
+          key,
+          className: 'ds-kpi',
+          'data-tone': tone,
+        },
+          h('span', { className: 'ds-kpiLabel' }, t(key)),
+          h('span', { className: 'ds-kpiValue' }, ready ? String(value) : '--'),
+        )),
+      )
+
       const stats = h('div', { className: 'ds-stats' },
         h('div', { className: 'ds-stat' },
           h('div', { className: 'ds-statLabel' }, t('todayTriggers')),
@@ -2129,6 +2634,32 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ds-statSub', title: view.next === null ? t('noNext') : view.next.title },
             view.next === null ? t('noNext') : view.next.title),
         ),
+        h('div', { className: 'ds-stat ds-statAnalysis' },
+          h('div', { className: 'ds-statLabel', title: t('avgDurationHint') }, t('avgDuration')),
+          h('div', { className: 'ds-statRow' },
+            h('div', { className: 'ds-statValue' },
+              h('span', { className: 'ds-num ds-numSmall' },
+                metrics === null || efficiency.avg === null ? '--' : lagText(efficiency.avg)),
+            ),
+            h(TrendBars, { values: efficiency.trend, label: t('durationTrend') }),
+          ),
+          h('div', { className: 'ds-statSub' },
+            metrics === null ? t('metricsUnavailable') : efficiency.count > 0 ? t('durationTrend') : t('noSessionMetrics')),
+        ),
+        h('div', { className: 'ds-stat ds-statAnalysis' },
+          h('div', { className: 'ds-statLabel' }, t('resourceUsage')),
+          h('div', { className: 'ds-statRow' },
+            h('div', { className: 'ds-statValue' },
+              h('span', { className: 'ds-num ds-numSmall' },
+                metrics === null || resource.tokens === null ? '--' : compactCount(resource.tokens)),
+            ),
+            h('span', { className: 'ds-unit' }, t('tokenLabel')),
+          ),
+          h('div', { className: 'ds-statSub' },
+            metrics === null
+              ? t('metricsUnavailable')
+              : t('apiCallsLabel') + ' ' + (resource.tokenRows > 0 || resource.apiCalls > 0 ? compactCount(resource.apiCalls) : '--')),
+        ),
       )
 
       // A refresh that failed over existing data says so; a failed first read is
@@ -2155,30 +2686,42 @@ window.__ModuleLoader__.load({
               onClick: () => { try { openTasks() } catch (failure) { /* panel unavailable */ } },
             }, t('openTasks')),
           )
-          : [
-            h(TaskRow, {
-              key: 'running',
-              row: 0,
-              label: t('rowRunning'),
-              cards: view.running,
-              emptyText: t('rowRunningEmpty'),
-              hint: t('rowCycleHint'),
-              now,
-              t,
-              openTasks: props.openTasks,
-            }),
-            h(TaskRow, {
-              key: 'rest',
-              row: 1,
-              label: t('rowAll'),
-              cards: view.rest,
-              emptyText: t('rowEmpty'),
-              hint: t('rowCycleHint'),
-              now,
-              t,
-              openTasks: props.openTasks,
-            }),
-          ],
+          : h(TaskRow, {
+            row: 0,
+            label: t('rowRunning'),
+            cards: runningCards,
+            emptyText: t('rowRunningEmpty'),
+            hint: t('rowCycleHint'),
+            now,
+            t,
+            openTasks: props.openTasks,
+          }),
+      )
+
+      const alertPanel = h('div', { className: 'ds-panel ds-alertPanel' },
+        h('div', { className: 'ds-alertHead' },
+          h('span', { className: 'ds-alertTitle' }, t('alerts')),
+          alerts.length > 0 ? h('span', { className: 'ds-alertCount' }, String(alerts.length)) : null,
+        ),
+        alerts.length === 0
+          ? h('div', { className: 'ds-empty ds-emptyTight' }, t('alertNone'))
+          : h('div', { className: 'ds-alertList' },
+            alerts.slice(0, 6).map(alert => h('div', {
+              key: alert.key,
+              className: 'ds-alert',
+              'data-level': alert.level,
+            },
+              h('span', { className: 'ds-alertDot', 'aria-hidden': true }),
+              h('span', { className: 'ds-alertTask', title: alert.taskTitle }, alert.taskTitle),
+              h('span', { className: 'ds-alertName' }, alert.title),
+              h('span', { className: 'ds-alertDetail' }, alert.detail),
+            )),
+          ),
+      )
+
+      const topRow = h('div', { className: 'ds-topRow' },
+        cardsSection,
+        alertPanel,
       )
 
       const recordsSection = h('div', { className: 'ds-panel' },
@@ -2192,8 +2735,33 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ds-empty' }, t('emptyRecords')),
             h('div', { className: 'ds-emptyHint' }, t('emptyRecordsHint')),
           )
-          : h('div', null,
-            timeline.groups.map(group => h(TimelineGroup, { key: group.key, group, now, t, openSession: props.openSession })),
+          : h('div', { className: 'ds-recordsBody' },
+            timeline.groups.length > 1 ? h('div', { className: 'ds-rtabs', role: 'tablist', 'aria-label': t('records') },
+              timeline.groups.map(group => {
+                const label = groupLabel(group, now, t)
+                const selected = selectedGroup !== null && group.key === selectedGroup.key
+                return h('button', {
+                  key: group.key,
+                  type: 'button',
+                  role: 'tab',
+                  className: 'ds-rtab',
+                  'data-on': selected ? '1' : '0',
+                  'aria-selected': selected ? 'true' : 'false',
+                  onClick: () => setRecordTab(group.key),
+                },
+                h('span', null, label.title),
+                h('span', { className: 'ds-rtabCount' }, String(group.lanes.length)),
+                )
+              }),
+            ) : null,
+            selectedGroup === null ? null : h(TimelineGroup, {
+              key: selectedGroup.key,
+              group: selectedGroup,
+              now,
+              t,
+              openSession: props.openSession,
+              showTitle: timeline.groups.length <= 1,
+            }),
             h(TimelineLegend, { t }),
           ),
       )
@@ -2217,21 +2785,31 @@ window.__ModuleLoader__.load({
           }, t('retry')),
         )
 
+      const allTasksSection = h('aside', { className: 'ds-panel ds-taskAside', 'aria-label': t('allTasks') },
+        h(SectionHead, {
+          title: t('allTasks'),
+          count: view.taskCount > 0 ? t('taskCountUnit').replace('{n}', view.taskCount) : '',
+          t,
+        }),
+        h(TaskList, { cards: view.cards, now, t, openTasks: props.openTasks }),
+      )
+
       return h('div', { className: 'ds-page' },
         h('div', { className: 'ds-grid', 'aria-hidden': true }),
         h('div', { className: 'ds-scroll' },
           h('div', { className: 'ds-inner' },
             head,
+            kpiBar,
             stats,
             h('div', { className: 'ds-hint' }, t('dataHint')),
             banner,
-            ready ? h(SectionHead, {
-              title: t('tasks'),
-              count: view.taskCount > 0 ? t('taskCountUnit').replace('{n}', view.taskCount) : '',
-              t,
-            }) : null,
-            ready ? cardsSection : fallback,
-            ready ? recordsSection : null,
+            ready ? h('div', { className: 'ds-mainGrid' },
+              h('div', { className: 'ds-mainCol' },
+                topRow,
+                recordsSection,
+              ),
+              allTasksSection,
+            ) : fallback,
             h('div', { className: 'ds-note' }, t('note')),
           ),
         ),
@@ -2249,6 +2827,7 @@ window.__ModuleLoader__.load({
       const injected = {
         t,
         load: () => loadSnapshot(ctx.remote),
+        loadMetrics: snapshot => readMetricsFromHost(snapshot),
         subscribe: listener => subscribeChanged(ctx, listener),
         // The shipped Automation tasks page owns the `schedules` panel; opening
         // it from the empty state keeps the user one click from creating a task.

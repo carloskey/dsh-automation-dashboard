@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Task dashboard",
-    "description": "A standalone sci-fi dashboard for the official automation tasks: task status cards, a top readout bar (fired today, on-time delivery rate, next-run countdown) and a delivery-record timeline. Read only — every value comes from the official schedule service, and the Automation tasks page is left untouched."
+    "description": "A standalone sci-fi dashboard for the official automation tasks: task status counts, running elapsed time, execution alerts, efficiency and token readouts, run-log tabs, and an all-task column. Task data comes from the official schedule service; turn/step/usage metrics are read from target Sessions. Read only — official tasks and the Automation tasks page are left untouched."
   }
 }

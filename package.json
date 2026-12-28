@@ -2,7 +2,7 @@
   "name": "@carloskey/dsh-automation-dashboard",
   "version": "0.1.0",
   "type": "module",
-  "description": "A standalone sci-fi dashboard for the official automation tasks: KPI counts, running elapsed time, execution alerts, efficiency/resource readouts, run-log tabs, and an all-task column. Task data comes from the official schedule service; turn/step/usage metrics are read from target Sessions. Read only — official tasks and the Automation tasks page are left untouched.",
+  "description": "A standalone sci-fi automation center for official tasks, dashboard-managed CLI tasks, and read-only Linux crontab schedules. It adds unified KPIs, running/alerts, efficiency/resource readouts, CLI prompt delivery, and task-source tabs. Official tasks and the Automation tasks page remain untouched.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -58,7 +58,7 @@
     "dsh": ">=0.2.2-rc.3"
   },
   "scripts": {
-    "test": "node test/smoke.mjs && node test/host.mjs",
+    "test": "node test/smoke.mjs && node test/host.mjs && node test/center.mjs",
     "check": "node --check client.js && node --check index.js"
   }
 }

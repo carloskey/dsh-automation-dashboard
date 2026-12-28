@@ -9,7 +9,8 @@ English | [中文](README.zh.md)
 <sub>Screenshots are sample data rendered from the real component, not a live capture.</sub>
 
 
-A standalone sci-fi dashboard for the official DSH automation tasks. It adds a
+A standalone sci-fi automation center for the official DSH automation tasks,
+dashboard-managed CLI tasks, and read-only Linux crontab schedules. It adds a
 **new** left-sidebar entry and its own `main` panel; the shipped **Automation
 tasks** page keeps its registrations, its `schedules` panel key and its
 `sidebar.panellist` entry untouched.
@@ -26,8 +27,8 @@ the same list and either page can be opened without affecting the other.
 
 ## Data source
 
-The official schedule service through its existing Remote endpoints, plus a
-read-only, authenticated Host route over target-Session turn/step events:
+Task data comes from the official schedule Remote, this plugin's own task
+store, and authenticated owner-only Host routes:
 
 | Endpoint | Used for |
 |:--|:--|
@@ -35,12 +36,60 @@ read-only, authenticated Host route over target-Session turn/step events:
 | `schedule/history` | that task's saved delivery receipts (`scheduledAt`, `deliveredAt`, `targetSessionId`), limit 100, newest 16 tasks |
 | `schedule/changed` | refresh when the Host catalog changes |
 | `POST /api/automation-dashboard/metrics` | read-only turn/step/usage facts for the target Sessions named by delivery receipts |
+| `GET/POST /api/automation-dashboard/cli` | create, edit, pause, resume, run, delete, and read dashboard-managed CLI tasks and their run history |
+| `GET/POST /api/automation-dashboard/crontab` | the Linux current-user crontab switch, watched public schedule, and read-only job schedule |
 
-No task store, no cache file and no synthetic data. The Host half reads target
-Sessions through `ctx.sessionQuery` and returns only metadata (turn time,
-outcome, steps, token counters); it never returns prompt or tool content. The
-entry is gated on `schedule/catalog` through `ctx.remoteAccess.whenAccess`, so a
-Peer that may not read the catalog gets no entry instead of a failing page.
+No official task storage is touched and no execution outcome is invented. The
+Host half keeps its own CLI task/run store under
+`<profile>/automation-dashboard/state.json`, reads target Sessions through
+`ctx.sessionQuery`, and returns only metadata (turn time, outcome, steps, token
+counters); it never returns prompt or tool content. The entry is gated on
+`schedule/catalog` through `ctx.remoteAccess.whenAccess`; the new Host routes are
+owner-only.
+
+## Tabs
+
+- **Board** — unified official + CLI task KPIs, running row, alerts, efficiency
+  and token readouts, official run-log tabs, and one right-hand all-task list
+  with `Official` / `CLI` source badges.
+- **CLI tasks** — status filters (`Enabled / Paused / Ended / All`, default
+  `Enabled`), CRUD, pause/resume, run-now, prompt template, delivery condition
+  and target selection, plus run history and output tails.
+- **Crontab** — Linux only, default off; when on it reads only the current
+  user's `crontab -l` and collects the checked jobs' public schedules. It never
+  edits or executes crontab jobs.
+
+CLI tasks use this bundle's Host scheduler (no catch-up after Host downtime),
+run an absolute script path plus argument rows (added with `+`, removed with
+`-`) without a shell, and record exit code, duration, and bounded output tails.
+The script cwd is selected from the current DSH workspaces. Delivery
+conditions are always, on failure, on success, or output regex. Fixed-session
+targets first select a target workspace and then show only that workspace's
+Sessions. New-session targets (reused forever, reused for 1/7/30 days from
+creation, or new every run) also require a target workspace, which becomes the
+new Session's cwd/workspace. Delivery uses the same followup + persistence-ack
+semantics as official scheduled tasks. CLI task management, run-now, pause/
+resume, and crontab access are owner-only.
+
+The CLI task list shows the task's **related session**: the fixed target
+session, the current session created for reuse (permanent or TTL), or, for a
+new-session-per-run task, the latest run's session. The related session is
+clickable and opens that conversation.
+
+Root Agents can manage CLI tasks through model-facing tools:
+
+- `cli_workspace_list`
+- `cli_task_list`
+- `cli_task_view`
+- `cli_task_create`
+- `cli_task_edit`
+- `cli_task_run`
+- `cli_task_logs`
+
+The tools are hidden from delegated subagents. Because `cli_task_create` and
+`cli_task_run` execute Host scripts with the user's permissions, their
+descriptions require an explicit user request and the agent should read the
+task and logs before changing or running anything.
 
 ## What the page computes
 

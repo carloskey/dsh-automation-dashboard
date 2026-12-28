@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Task dashboard",
-    "description": "A standalone sci-fi dashboard for the official automation tasks: task status counts, running elapsed time, execution alerts, efficiency and token readouts, run-log tabs, and an all-task column. Task data comes from the official schedule service; turn/step/usage metrics are read from target Sessions. Read only — official tasks and the Automation tasks page are left untouched."
+    "title": "Automation center",
+    "description": "A standalone sci-fi automation center for official tasks, dashboard-managed CLI tasks, and read-only Linux crontab schedules. Includes a unified board, CLI task management with prompt delivery, and crontab schedule monitoring; official tasks remain read only."
   }
 }

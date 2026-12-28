@@ -6,13 +6,13 @@
  * official Automation tasks page keeps its own `schedules` key and its own
  * `sidebar.panellist` id, so both entries coexist in the same list.
  *
- * Task data comes from the official schedule service Remote endpoints:
+ * Official task data comes from the official schedule service Remote endpoints:
  *   schedule/catalog  -> every Host task (status, committed next occurrence, execution flag, last receipt)
  *   schedule/history  -> that task's saved delivery receipts (deliveredAt / scheduledAt / target)
  * and from the forwarded `schedule/changed` event for refresh. Separate,
- * page-only metrics come from this bundle's read-only Host route over target
- * Session turn/step/usage events. No task storage is created here and no value
- * is invented.
+ * owner-only Host routes provide target-Session metrics, CLI task management,
+ * and read-only current-user crontab schedules. Official task definitions are
+ * never written; CLI tasks live in this bundle's own state.
  */
 window.__ModuleLoader__.load({
   id: '@carloskey/dsh-automation-dashboard',
@@ -56,6 +56,8 @@ window.__ModuleLoader__.load({
     const TASK_SOON_MS = 30 * 60 * 1000
     /** Read-only Host route that derives execution facts from target Sessions. */
     const METRICS_PATH = '/api/automation-dashboard/metrics'
+    const CLI_PATH = '/api/automation-dashboard/cli'
+    const CRONTAB_PATH = '/api/automation-dashboard/crontab'
     /** Bound the session fan-out one refresh can request. */
     const METRICS_DELIVERY_CAP = 240
     /** A running turn older than this is shown as a possible stuck task. */
@@ -68,10 +70,10 @@ window.__ModuleLoader__.load({
     const zh = {
       panel: '任务仪表盘',
       title: '任务仪表盘',
-      subtitle: '官方自动化任务 · 只读',
+      subtitle: '自动化任务统一看板 · 官方 schedule + 命令行',
       todayTriggers: '今日触发',
       todayUnit: '次',
-      onTimeRate: '按时送达率',
+      onTimeRate: '官方按时送达率',
       onTimeHint: '此处只统计今日送达中「1 分钟内送达」的比例；执行成败另由目标会话 turn 事件判断。',
       nextRun: '下次运行',
       kpiTotal: '总任务数',
@@ -87,6 +89,93 @@ window.__ModuleLoader__.load({
       apiCallsLabel: '今日 API 调用',
       runningFor: '已运行',
       alerts: '异常与告警',
+      tabBoard: '看板',
+      tabCli: '命令行任务',
+      tabCrontab: 'Crontab',
+      sourceOfficial: '官方',
+      sourceCli: 'CLI',
+      cliNew: '新建任务',
+      cliEdit: '编辑任务',
+      cliName: '任务名称',
+      cliScript: '脚本路径',
+      cliArgs: '参数（每行一个）',
+      cliCwd: '工作目录',
+      cliSchedule: '调度规则',
+      cliCron: 'Cron 表达式',
+      cliOnce: '单次执行时间',
+      cliTimeout: '超时（秒）',
+      cliCondition: '投递条件',
+      cliConditionAlways: '总是',
+      cliConditionFailure: '仅失败',
+      cliConditionSuccess: '仅成功',
+      cliConditionRegex: '输出匹配正则',
+      cliRegex: '正则表达式',
+      cliTarget: '投递目标',
+      cliTargetWorkspace: '目标工作区',
+      cliTargetSession: '固定会话',
+      cliTargetNewOnce: '新建并永久复用',
+      cliTargetTtl: '新建并复用 N 天',
+      cliTargetNew: '每次新建',
+      cliRelatedSession: '关联会话',
+      cliRecentSession: '最近会话',
+      cliNoRelatedSession: '尚未创建',
+      cliPrompt: 'Prompt 模板',
+      cliPromptHint: '可用占位符：{{jobName}} {{command}} {{exitCode}} {{stdout}} {{stderr}} {{output}} {{durationMs}} {{startedAt}} {{endedAt}} {{result}}',
+      cliSave: '保存',
+      cliCancel: '取消',
+      cliDelete: '删除',
+      cliPause: '暂停',
+      cliResume: '恢复',
+      cliRunNow: '立即运行',
+      cliLogs: '日志',
+      cliNoTasks: '还没有命令行任务',
+      cliFilterActive: '已开启',
+      cliFilterPaused: '已暂停',
+      cliFilterEnded: '已结束',
+      cliFilterAll: '全部',
+      cliNoFilterTasks: '该分类暂无任务',
+      cliNoRuns: '暂无执行记录',
+      cliSuccess: '成功',
+      cliFailed: '失败',
+      cliTimeoutStatus: '超时',
+      cliWaiting: '已排期',
+      cliPausedStatus: '已暂停',
+      cliRunningStatus: '运行中',
+      cliEndedStatus: '已结束',
+      cliDeliveryDelivered: '已投递',
+      cliDeliveryFailed: '投递失败',
+      cliDeliverySkipped: '未投递',
+      cliExit: '退出码',
+      cliDuration: '耗时',
+      cliDelivery: '投递',
+      cliSelectSession: '选择会话',
+      cliPromptEmpty: 'Prompt 为空时只记录结果，不投递',
+      cliResetSession: '重置会话',
+      cliSessions: '会话列表',
+      cliLoadSessions: '刷新会话列表',
+      cliStartAt: '开始',
+      cliEndAt: '结束',
+      cliManual: '手动',
+      cliNoSession: '未创建会话',
+      crontabTitle: 'Crontab 监控',
+      crontabSwitch: '开启当前用户 crontab 监控',
+      crontabUnsupported: '此功能仅在 Linux 下可用',
+      crontabOff: '开关未打开，目前不读取 crontab，也不采集排期。',
+      crontabEmpty: '当前用户没有 crontab job',
+      crontabReadOnly: '只读：不修改 crontab，也不执行 job',
+      crontabWatch: '关注',
+      crontabSchedule: '排期',
+      crontabCommand: '命令',
+      crontabNext: '下次运行',
+      crontabNoNext: '无',
+      crontabError: '读取 crontab 失败',
+      alertCliExecutionFailed: '命令行执行失败',
+      alertCliTimeout: '命令行执行超时',
+      alertCliDeliveryFailed: '命令行结果投递失败',
+      alertCliExecutionFailedDetail: '脚本返回非零退出码',
+      alertCliTimeoutDetail: '脚本超过超时时间被终止',
+      alertCliDeliveryFailedDetail: '目标会话不可用或投递未确认',
+      cliUnavailable: '命令行任务数据暂不可用',
       alertNone: '暂无异常',
       alertFailed: '执行失败',
       alertCancelled: '已取消',
@@ -118,7 +207,7 @@ window.__ModuleLoader__.load({
       emptyTasksHint: '在「自动化任务」页创建任务后，这里会自动出现。',
       emptyRecords: '暂无送达记录',
       emptyRecordsHint: '任务首次送达后，回执会出现在这里。',
-      dataHint: '任务来自官方 schedule；运行时长、失败告警与 token 来自目标会话的 turn/step 只读事件；回执只确认送达。',
+      dataHint: '官方任务来自 schedule；命令行任务由本插件调度执行；运行时长、失败告警与 token 来自目标会话的 turn/step 只读事件。',
       cappedPrefix: '≥',
       tlToday: '日内 · 今天',
       tlMonth: '月度 · 本月',
@@ -171,17 +260,17 @@ window.__ModuleLoader__.load({
       ruleAfter: '延时',
       ruleRrule: '自定义',
       ruleOnce: '单次',
-      note: '数据源：官方 schedule RPC（catalog / history）+ 目标会话只读指标 · 目录变更时与每 60 秒自动刷新 · 只读',
+      note: '数据源：官方 schedule RPC + 插件任务存储 + 目标会话只读指标 · 每 60 秒自动刷新 · 官方任务只读',
       noData: '无数据',
     }
 
     const en = {
       panel: 'Task dashboard',
       title: 'Task dashboard',
-      subtitle: 'Official automation tasks · read only',
+      subtitle: 'Unified automation board · official schedule + CLI',
       todayTriggers: 'Fired today',
       todayUnit: 'runs',
-      onTimeRate: 'On-time delivery',
+      onTimeRate: 'Official on-time delivery',
       onTimeHint: 'This is only the share of today\'s deliveries that arrived within one minute; execution outcome comes separately from target-session turn events.',
       nextRun: 'Next run',
       kpiTotal: 'Total tasks',
@@ -197,6 +286,93 @@ window.__ModuleLoader__.load({
       apiCallsLabel: 'API calls today',
       runningFor: 'Running for',
       alerts: 'Alerts',
+      tabBoard: 'Board',
+      tabCli: 'CLI tasks',
+      tabCrontab: 'Crontab',
+      sourceOfficial: 'Official',
+      sourceCli: 'CLI',
+      cliNew: 'New task',
+      cliEdit: 'Edit task',
+      cliName: 'Name',
+      cliScript: 'Script path',
+      cliArgs: 'Arguments (one per line)',
+      cliCwd: 'Working directory',
+      cliSchedule: 'Schedule',
+      cliCron: 'Cron expression',
+      cliOnce: 'One-shot time',
+      cliTimeout: 'Timeout (seconds)',
+      cliCondition: 'Delivery condition',
+      cliConditionAlways: 'Always',
+      cliConditionFailure: 'On failure',
+      cliConditionSuccess: 'On success',
+      cliConditionRegex: 'Output matches regex',
+      cliRegex: 'Regular expression',
+      cliTarget: 'Delivery target',
+      cliTargetWorkspace: 'Target workspace',
+      cliTargetSession: 'Existing session',
+      cliTargetNewOnce: 'New session, reuse forever',
+      cliTargetTtl: 'New session, reuse for N days',
+      cliTargetNew: 'New session every run',
+      cliRelatedSession: 'Related session',
+      cliRecentSession: 'Latest session',
+      cliNoRelatedSession: 'Not created yet',
+      cliPrompt: 'Prompt template',
+      cliPromptHint: 'Placeholders: {{jobName}} {{command}} {{exitCode}} {{stdout}} {{stderr}} {{output}} {{durationMs}} {{startedAt}} {{endedAt}} {{result}}',
+      cliSave: 'Save',
+      cliCancel: 'Cancel',
+      cliDelete: 'Delete',
+      cliPause: 'Pause',
+      cliResume: 'Resume',
+      cliRunNow: 'Run now',
+      cliLogs: 'Logs',
+      cliNoTasks: 'No CLI tasks yet',
+      cliFilterActive: 'Enabled',
+      cliFilterPaused: 'Paused',
+      cliFilterEnded: 'Ended',
+      cliFilterAll: 'All',
+      cliNoFilterTasks: 'No tasks in this category',
+      cliNoRuns: 'No runs yet',
+      cliSuccess: 'Success',
+      cliFailed: 'Failed',
+      cliTimeoutStatus: 'Timed out',
+      cliWaiting: 'Scheduled',
+      cliPausedStatus: 'Paused',
+      cliRunningStatus: 'Running',
+      cliEndedStatus: 'Ended',
+      cliDeliveryDelivered: 'Delivered',
+      cliDeliveryFailed: 'Delivery failed',
+      cliDeliverySkipped: 'Not delivered',
+      cliExit: 'Exit code',
+      cliDuration: 'Duration',
+      cliDelivery: 'Delivery',
+      cliSelectSession: 'Select a session',
+      cliPromptEmpty: 'An empty prompt records the result without delivery',
+      cliResetSession: 'Reset session',
+      cliSessions: 'Sessions',
+      cliLoadSessions: 'Refresh sessions',
+      cliStartAt: 'Started',
+      cliEndAt: 'Ended',
+      cliManual: 'Manual',
+      cliNoSession: 'No session',
+      crontabTitle: 'Crontab monitor',
+      crontabSwitch: 'Monitor the current user crontab',
+      crontabUnsupported: 'This feature is available only on Linux',
+      crontabOff: 'The switch is off; crontab is not read and no schedules are collected.',
+      crontabEmpty: 'The current user has no crontab jobs',
+      crontabReadOnly: 'Read only: crontab is never modified and jobs are not executed',
+      crontabWatch: 'Watch',
+      crontabSchedule: 'Schedule',
+      crontabCommand: 'Command',
+      crontabNext: 'Next run',
+      crontabNoNext: 'None',
+      crontabError: 'Could not read crontab',
+      alertCliExecutionFailed: 'CLI execution failed',
+      alertCliTimeout: 'CLI execution timed out',
+      alertCliDeliveryFailed: 'CLI result delivery failed',
+      alertCliExecutionFailedDetail: 'Script returned a non-zero exit code',
+      alertCliTimeoutDetail: 'Script was terminated after its timeout',
+      alertCliDeliveryFailedDetail: 'Target Session was unavailable or the delivery was not acknowledged',
+      cliUnavailable: 'CLI task data is unavailable',
       alertNone: 'No alerts',
       alertFailed: 'Execution failed',
       alertCancelled: 'Cancelled',
@@ -228,7 +404,7 @@ window.__ModuleLoader__.load({
       emptyTasksHint: 'Create a task on the Automation tasks page and it appears here.',
       emptyRecords: 'No delivery receipts yet',
       emptyRecordsHint: 'The first delivery of a task shows up here.',
-      dataHint: 'Tasks come from official schedule; run time, failure alerts and tokens come from read-only target-session turn/step events. Receipts confirm delivery only.',
+      dataHint: 'Official tasks come from schedule; CLI tasks are scheduled and run by this plugin; run time, failure alerts and tokens come from read-only target-session turn/step events.',
       cappedPrefix: '≥',
       tlToday: 'Intraday · today',
       tlMonth: 'Monthly · this month',
@@ -281,7 +457,7 @@ window.__ModuleLoader__.load({
       ruleAfter: 'After',
       ruleRrule: 'Custom',
       ruleOnce: 'Once',
-      note: 'Source: official schedule RPC (catalog / history) plus read-only target-session metrics. Refreshes on catalog changes and every 60 s. Read only.',
+      note: 'Source: official schedule RPC, plugin task storage, and read-only target-session metrics. Refreshes every 60 s; official tasks remain read only.',
       noData: 'No data',
     }
 
@@ -450,6 +626,8 @@ window.__ModuleLoader__.load({
       '.ds-card[data-status="paused"]{--tone:var(--ds-slate)}',
       '.ds-card[data-status="failed"]{--tone:var(--ds-magenta)}',
       '.ds-cardTop{display:flex;align-items:center;gap:8px;min-width:0}',
+      '.ds-cardSource{flex:none;font-size:8px;line-height:13px;padding:0 4px;border:1px solid var(--ds-line-2);',
+      'border-radius:2px;color:var(--ds-t4);text-transform:uppercase;letter-spacing:.08em}',
       '.ds-chip{display:inline-flex;align-items:center;gap:6px;flex:none;padding:2px 8px 2px 7px;',
       'border:1px solid currentColor;border-radius:2px;font-size:9px;line-height:13px;letter-spacing:.13em;',
       'text-transform:uppercase;color:var(--tone);',
@@ -607,6 +785,78 @@ window.__ModuleLoader__.load({
       '.ds-thClock{font-size:9.5px;line-height:13px;color:var(--ds-t2);white-space:nowrap}',
       '.ds-thRel{font-size:8.5px;line-height:13px;color:var(--ds-t4);white-space:nowrap}',
       '.ds-thRel[data-overdue="1"]{color:var(--ds-red)}',
+      '.ds-thSource{flex:none;font-size:8px;line-height:13px;padding:0 4px;border:1px solid var(--ds-line-2);',
+      'border-radius:2px;color:var(--ds-t4);text-transform:uppercase;letter-spacing:.08em}',
+      '.ds-inner>.ds-tabs{flex:none}',
+      '.ds-tabs{display:flex;align-items:flex-end;gap:6px;border-bottom:1px solid var(--ds-line);padding-bottom:0}',
+      '.ds-tab{border:1px solid var(--ds-line);border-bottom:0;border-radius:3px 3px 0 0;background:var(--ds-card-1);',
+      'color:var(--ds-t2);font:inherit;font-size:11.5px;line-height:18px;padding:7px 16px;cursor:pointer;',
+      'letter-spacing:.08em;transition:color .18s,background .18s,border-color .18s,box-shadow .18s}',
+      '.ds-tab:hover{color:var(--ds-accent-text);border-color:var(--ds-line-2);background:var(--ds-run-wash)}',
+      '.ds-tab[data-on="1"]{color:var(--ds-accent-text);font-weight:600;border-color:var(--ds-line-2);',
+      'background:linear-gradient(180deg,var(--ds-cyan-glow),transparent 85%);',
+      'box-shadow:inset 0 -2px 0 var(--ds-cyan),0 0 12px var(--ds-cyan-glow);',
+      'text-shadow:0 0 10px var(--ds-cyan-glow)}',
+      '.ds-tab:focus-visible{outline:1px solid var(--ds-cyan);outline-offset:1px}',
+      '.ds-cliLayout{display:flex;flex-direction:column;gap:12px;flex:1;min-height:0;overflow:auto;padding-right:2px}',
+      '.ds-cliHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex:none}',
+      '.ds-cliHead .ds-sectionTitle{font-size:12px;letter-spacing:.12em}',
+      '.ds-cliFilters{display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex:none;border-bottom:1px solid var(--ds-line);padding-bottom:5px}',
+      '.ds-cliFilter{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:2px;background:transparent;color:var(--ds-t3);',
+      'font:inherit;font-size:10px;line-height:16px;padding:4px 10px;cursor:pointer;transition:color .18s,background .18s}',
+      '.ds-cliFilter:hover{color:var(--ds-t2)}',
+      '.ds-cliFilter[data-on="1"]{color:var(--ds-accent-text);background:var(--ds-run-wash);box-shadow:inset 0 0 0 1px var(--ds-line-2)}',
+      '.ds-cliFilterCount{font-family:var(--ds-mono);font-size:9px;color:var(--ds-t4)}',
+      '.ds-cliFilter[data-on="1"] .ds-cliFilterCount{color:var(--ds-cyan)}',
+      '.ds-cliMessage{font-size:11px;line-height:16px;color:var(--ds-red);padding:6px 9px;border:1px solid var(--ds-line-2);',
+      'border-radius:2px;background:var(--ds-card-1)}',
+      '.ds-cliEditor{flex:none}',
+      '.ds-cliEditorHead{font-size:12px;color:var(--ds-t1)}',
+      '.ds-formGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 12px}',
+      '.ds-field{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:10px;color:var(--ds-t3)}',
+      '.ds-fieldLabel{letter-spacing:.06em;color:var(--ds-t4)}',
+      '.ds-field input,.ds-field select,.ds-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--ds-line-2);',
+      'border-radius:2px;background:var(--ds-card-2);color:var(--ds-t1);font:inherit;font-size:11px;line-height:16px;padding:5px 7px;outline:none}',
+      '.ds-field textarea{resize:vertical;min-height:42px;font-family:var(--ds-mono);font-size:10px}',
+      '.ds-field input:focus,.ds-field select:focus,.ds-field textarea:focus{border-color:var(--ds-cyan)}',
+      '.ds-args{display:flex;flex-direction:column;gap:4px}',
+      '.ds-argRow{display:flex;align-items:center;gap:4px}',
+      '.ds-argRow input{flex:1;min-width:0}',
+      '.ds-argBtn{flex:none;width:24px;height:26px;border:1px solid var(--ds-line-2);border-radius:2px;background:var(--ds-card-2);',
+      'color:var(--ds-t2);font:inherit;font-size:13px;line-height:1;cursor:pointer}',
+      '.ds-argBtn:hover{border-color:var(--ds-cyan);color:var(--ds-cyan)}',
+      '.ds-argAdd{align-self:flex-start}',
+      '.ds-cliActions{display:flex;gap:12px;justify-content:flex-end}',
+      '.ds-cliList{display:flex;flex-direction:column;gap:8px;flex:none}',
+      '.ds-cliTask{flex:none}',
+      '.ds-cliTask[data-status="running"]{border-color:var(--ds-cyan);box-shadow:0 0 8px var(--ds-cyan-glow)}',
+      '.ds-cliTaskHead{display:flex;align-items:center;justify-content:space-between;gap:10px}',
+      '.ds-cliTaskTitle{font-size:13px;font-weight:600;color:var(--ds-t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ds-cliStatus{flex:none;font-family:var(--ds-mono);font-size:9px;line-height:14px;padding:1px 6px;border:1px solid var(--ds-line-2);',
+      'border-radius:2px;color:var(--ds-cyan)}',
+      '.ds-cliTaskMeta{display:flex;flex-wrap:wrap;gap:5px 12px;font-family:var(--ds-mono);font-size:9px;line-height:14px;color:var(--ds-t4)}',
+      '.ds-sessionLink{border:0;padding:0;background:transparent;color:var(--ds-cyan);font:inherit;font-size:9px;line-height:14px;',
+      'cursor:pointer;text-decoration:underline;text-underline-offset:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ds-sessionLink:hover{color:var(--ds-t1)}',
+      '.ds-cliSessionEmpty{color:var(--ds-t4)}',
+      '.ds-cliTaskActions{display:flex;flex-wrap:wrap;gap:4px 12px}',
+      '.ds-linkDanger{color:var(--ds-red)}',
+      '.ds-cliHistory{border-top:1px solid var(--ds-line);padding-top:6px;display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}',
+      '.ds-cliRun{display:flex;flex-direction:column;gap:4px}',
+      '.ds-cliRunMeta{display:flex;flex-wrap:wrap;gap:4px 10px;font-family:var(--ds-mono);font-size:9px;line-height:14px;color:var(--ds-t4)}',
+      '.ds-cliOutput{margin:0;padding:6px 8px;border:1px solid var(--ds-line);border-radius:2px;background:var(--ds-card-2);',
+      'font-family:var(--ds-mono);font-size:9.5px;line-height:14px;color:var(--ds-t2);white-space:pre-wrap;word-break:break-word;',
+      'max-height:120px;overflow:auto}',
+      '.ds-tabPanel{flex:1;min-height:0;overflow:auto}',
+      '.ds-cronSwitch{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--ds-t2);white-space:nowrap}',
+      '.ds-cronTableWrap{overflow:auto;flex:1;min-height:0}',
+      '.ds-cronTable{width:100%;border-collapse:collapse;font-size:10px;line-height:15px}',
+      '.ds-cronTable th{text-align:left;font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--ds-t4);',
+      'font-weight:400;border-bottom:1px solid var(--ds-line);padding:4px 7px;white-space:nowrap}',
+      '.ds-cronTable td{border-bottom:1px solid var(--ds-line-soft);padding:6px 7px;vertical-align:top;color:var(--ds-t2)}',
+      '.ds-cronTable tr[data-watched="1"] td{background:var(--ds-run-wash)}',
+      '.ds-cronTable code{font-family:var(--ds-mono);font-size:9.5px;color:var(--ds-cyan);white-space:nowrap}',
+      '.ds-cronCommand{font-family:var(--ds-mono);font-size:9.5px;color:var(--ds-t3);word-break:break-word}',
       '@media (max-width:980px){',
       '.ds-scroll{overflow:auto}',
       '.ds-inner{flex:none;height:auto;min-height:100%}',
@@ -651,6 +901,8 @@ window.__ModuleLoader__.load({
       '@media (max-width:720px){',
       '.ds-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}',
       '.ds-stats{grid-template-columns:1fr;gap:10px}',
+      '.ds-formGrid{grid-template-columns:1fr}',
+      '.ds-tabs{flex-wrap:wrap}',
       '.ds-topRow{grid-template-columns:1fr}',
       '.ds-stat{padding-left:0}',
       '.ds-stat+.ds-stat{border-left:none;border-top:1px solid var(--ds-line);padding-top:10px}',
@@ -1445,7 +1697,7 @@ window.__ModuleLoader__.load({
      * Host should read. Current last deliveries come first so every running
      * task is represented even when the history fan-out is capped.
      */
-    function buildMetricDeliveries(snap) {
+    function buildMetricDeliveries(snap, cli) {
       if (snap === null || snap === undefined) return []
       const byKey = new Map()
       const add = (taskId, title, messageId, sessionId) => {
@@ -1472,12 +1724,20 @@ window.__ModuleLoader__.load({
           if (byKey.size >= METRICS_DELIVERY_CAP) break
         }
       }
+      if (byKey.size < METRICS_DELIVERY_CAP && cli !== null && cli !== undefined) {
+        for (const run of Array.isArray(cli.runs) ? cli.runs : []) {
+          const delivery = run && run.delivery
+          if (!delivery || delivery.status !== 'delivered') continue
+          add('cli:' + run.taskId, run.taskName, delivery.messageId, delivery.sessionId)
+          if (byKey.size >= METRICS_DELIVERY_CAP) break
+        }
+      }
       return Array.from(byKey.values())
     }
 
     /** Ask this bundle's Host half for the bounded target-session metrics. */
-    async function readMetricsFromHost(snap) {
-      const deliveries = buildMetricDeliveries(snap)
+    async function readMetricsFromHost(snap, cli) {
+      const deliveries = buildMetricDeliveries(snap, cli)
       if (deliveries.length === 0) return { metrics: [], read: null }
       const response = await fetch(METRICS_PATH, {
         method: 'POST',
@@ -1491,6 +1751,45 @@ window.__ModuleLoader__.load({
         throw new Error('metric read returned an invalid payload')
       }
       return { metrics: body.metrics, read: body.read || null }
+    }
+
+    /** Small JSON fetch helpers for this bundle's owner-only Host routes. */
+    async function readHostJson(path) {
+      const response = await fetch(path, { credentials: 'same-origin' })
+      if (!response.ok) throw new Error('request failed with HTTP ' + response.status)
+      const body = await response.json()
+      if (body === null || typeof body !== 'object' || body.ok !== true) throw new Error('invalid Host response')
+      return body
+    }
+
+    async function postHostJson(path, payload) {
+      const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        credentials: 'same-origin',
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok || body === null || typeof body !== 'object' || body.ok !== true) {
+        throw new Error(body && body.message ? body.message : 'request failed with HTTP ' + response.status)
+      }
+      return body
+    }
+
+    function loadCliState() {
+      return readHostJson(CLI_PATH)
+    }
+
+    function loadCrontabState() {
+      return readHostJson(CRONTAB_PATH)
+    }
+
+    function cliAction(action, payload = {}) {
+      return postHostJson(CLI_PATH, { ...payload, action })
+    }
+
+    function crontabAction(payload) {
+      return postHostJson(CRONTAB_PATH, payload)
     }
 
     /**
@@ -1757,8 +2056,16 @@ window.__ModuleLoader__.load({
       } else if (card.lastAt !== null) {
         relText = t('updated') + ' ' + dayClock(card.lastAt)
       }
-      const linked = typeof openTasks === 'function'
-      const open = () => { try { openTasks() } catch (failure) { /* panel unavailable */ } }
+      const linked = card.source === 'cli'
+        ? typeof card.onOpen === 'function'
+        : typeof openTasks === 'function'
+      const open = () => {
+        if (card.source === 'cli' && typeof card.onOpen === 'function') {
+          try { card.onOpen() } catch (failure) { /* panel unavailable */ }
+        } else if (typeof openTasks === 'function') {
+          try { openTasks() } catch (failure) { /* panel unavailable */ }
+        }
+      }
       const metric = card.metric && card.metric.found ? card.metric : null
       const elapsed = card.status === 'running'
         ? (metric !== null && typeof metric.startedAt === 'number'
@@ -1787,6 +2094,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'ds-dot' }),
               h('span', null, t(statusKey)),
             ),
+            card.source === 'cli' ? h('span', { className: 'ds-cardSource' }, t('sourceCli')) : null,
             h('span', { className: 'ds-rule', title: card.rule }, card.rule),
           ),
           h('div', { className: 'ds-cardTitle', title: card.title }, card.title),
@@ -1852,8 +2160,16 @@ window.__ModuleLoader__.load({
         if (hasNext && remaining !== null) {
           relText = remaining > 0 ? t('relIn') + ' ' + spanText(remaining, t) : t('overdue')
         }
-        const linked = typeof openTasks === 'function'
-        const open = () => { try { openTasks() } catch (failure) { /* panel unavailable */ } }
+        const linked = card.source === 'cli'
+          ? typeof card.onOpen === 'function'
+          : typeof openTasks === 'function'
+        const open = () => {
+          if (card.source === 'cli' && typeof card.onOpen === 'function') {
+            try { card.onOpen() } catch (failure) { /* panel unavailable */ }
+          } else if (typeof openTasks === 'function') {
+            try { openTasks() } catch (failure) { /* panel unavailable */ }
+          }
+        }
         return h('div', {
           key: card.id,
           className: 'ds-thRow',
@@ -1876,6 +2192,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'ds-thTitle', title: card.title }, card.title),
             ),
             h('div', { className: 'ds-thMeta' },
+              h('span', { className: 'ds-thSource' }, t(card.source === 'cli' ? 'sourceCli' : 'sourceOfficial')),
               h('span', { className: 'ds-thRule', title: card.rule }, card.rule),
               h('span', { className: 'ds-thStatus' }, label),
             ),
@@ -1886,6 +2203,418 @@ window.__ModuleLoader__.load({
           ),
         )
       }))
+    }
+
+    function localDateTimeValue(ms) {
+      const date = new Date(ms)
+      const pad = value => String(value).padStart(2, '0')
+      return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+        + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+    }
+
+    function CliTab({ t, cli, now, onAction, onRefresh, onOpenSession }) {
+      const [sessions, setSessions] = useState([])
+      const [editor, setEditor] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [message, setMessage] = useState('')
+      const [openRunTask, setOpenRunTask] = useState(null)
+      const [filter, setFilter] = useState('active')
+      const tasks = cli !== null && Array.isArray(cli.tasks) ? cli.tasks : []
+      const runs = cli !== null && Array.isArray(cli.runs) ? cli.runs : []
+      const workspaces = cli !== null && Array.isArray(cli.workspaces) ? cli.workspaces : []
+      const runsByTask = new Map()
+      for (const run of runs) {
+        if (!runsByTask.has(run.taskId)) runsByTask.set(run.taskId, [])
+        runsByTask.get(run.taskId).push(run)
+      }
+
+      useEffect(() => {
+        let live = true
+        onAction('sessions').then(result => {
+          if (live && result && Array.isArray(result.sessions)) setSessions(result.sessions)
+        }).catch(() => { /* the form still accepts a session id */ })
+        return () => { live = false }
+      }, [onAction])
+
+      const newForm = () => {
+        const at = Date.now() + 60 * 60 * 1000
+        const defaultWorkspace = workspaces.length > 0 ? workspaces[0].id : ''
+        const defaultSession = sessions.find(session => session.workspaceId === defaultWorkspace)
+        return {
+          id: null,
+          name: '',
+          scriptPath: '',
+          args: [],
+          cwdWorkspaceId: defaultWorkspace,
+          scheduleKind: 'cron',
+          cron: '*/30 * * * *',
+          at: localDateTimeValue(at),
+          timeoutSec: '60',
+          condition: 'always',
+          conditionRegex: '',
+          targetKind: 'session',
+          targetWorkspaceId: defaultWorkspace,
+          sessionId: defaultSession ? defaultSession.id : '',
+          ttlDays: '7',
+          promptTemplate: '自动化任务 {{jobName}} 已执行。\n退出码：{{exitCode}}\n耗时：{{durationMs}}ms\n\n输出：\n{{stdout}}',
+        }
+      }
+
+      const editForm = task => ({
+        id: task.id,
+        name: task.name,
+        scriptPath: task.scriptPath,
+        args: (task.args || []).slice(),
+        cwdWorkspaceId: task.cwdWorkspaceId || (workspaces.find(workspace => workspace.path === task.cwd)?.id || ''),
+        scheduleKind: task.schedule.kind,
+        cron: task.schedule.kind === 'cron' ? task.schedule.expression : '*/30 * * * *',
+        at: task.schedule.kind === 'at' ? localDateTimeValue(task.schedule.at) : localDateTimeValue(Date.now() + 60 * 60 * 1000),
+        timeoutSec: String(Math.round(task.timeoutMs / 1000)),
+        condition: task.condition || 'always',
+        conditionRegex: task.conditionRegex || '',
+        targetKind: task.target.kind,
+        targetWorkspaceId: task.target.workspaceId || (sessions.find(session => session.id === task.target.sessionId)?.workspaceId || ''),
+        sessionId: task.target.kind === 'session' ? task.target.sessionId : '',
+        ttlDays: task.target.kind === 'new_once_ttl' ? String(task.target.ttlDays) : '7',
+        promptTemplate: task.promptTemplate || '',
+      })
+
+      const update = (field, value) => setEditor(current => current === null ? current : { ...current, [field]: value })
+      const addArg = () => setEditor(current => current === null ? current : { ...current, args: [...current.args, ''] })
+      const removeArg = index => setEditor(current => current === null ? current : { ...current, args: current.args.filter((_, at) => at !== index) })
+      const updateArg = (index, value) => setEditor(current => current === null
+        ? current
+        : { ...current, args: current.args.map((arg, at) => at === index ? value : arg) })
+      const changeTargetWorkspace = value => setEditor(current => {
+        if (current === null) return current
+        const nextSessions = sessions.filter(session => session.workspaceId === value)
+        const keepSession = nextSessions.some(session => session.id === current.sessionId)
+        return {
+          ...current,
+          targetWorkspaceId: value,
+          sessionId: current.targetKind === 'session'
+            ? (keepSession ? current.sessionId : (nextSessions[0] ? nextSessions[0].id : ''))
+            : current.sessionId,
+        }
+      })
+
+      const act = async (action, payload = {}) => {
+        setBusy(true)
+        setMessage('')
+        try {
+          await onAction(action, payload)
+          await onRefresh()
+        } catch (error) {
+          setMessage(error && error.message ? error.message : String(error))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const save = async () => {
+        if (editor === null) return
+        const target = editor.targetKind === 'session'
+          ? { kind: 'session', sessionId: editor.sessionId.trim(), workspaceId: editor.targetWorkspaceId }
+          : editor.targetKind === 'new_once_ttl'
+            ? { kind: 'new_once_ttl', ttlDays: Number(editor.ttlDays), workspaceId: editor.targetWorkspaceId }
+            : { kind: editor.targetKind, workspaceId: editor.targetWorkspaceId }
+        const schedule = editor.scheduleKind === 'at'
+          ? { kind: 'at', at: new Date(editor.at).getTime() }
+          : { kind: 'cron', expression: editor.cron }
+        const task = {
+          name: editor.name,
+          scriptPath: editor.scriptPath,
+          args: editor.args.filter(value => value !== ''),
+          cwdWorkspaceId: editor.cwdWorkspaceId,
+          schedule,
+          timeoutMs: Number(editor.timeoutSec) * 1000,
+          condition: editor.condition,
+          conditionRegex: editor.conditionRegex,
+          target,
+          promptTemplate: editor.promptTemplate,
+        }
+        setBusy(true)
+        setMessage('')
+        try {
+          if (editor.id === null) await onAction('create', { task })
+          else await onAction('update', { id: editor.id, task })
+          setEditor(null)
+          await onRefresh()
+        } catch (error) {
+          setMessage(error && error.message ? error.message : String(error))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const statusText = task => {
+        if (task.running) return t('cliRunningStatus')
+        if (task.paused) return t('cliPausedStatus')
+        if (task.schedule.kind === 'at' && !Number.isFinite(task.nextRunAt)) return t('cliEndedStatus')
+        return t('cliWaiting')
+      }
+
+      const targetText = task => {
+        let text
+        if (task.target.kind === 'session') text = t('cliTargetSession') + ' · ' + task.target.sessionId
+        else if (task.target.kind === 'new_once_ttl') text = t('cliTargetTtl').replace('N', String(task.target.ttlDays))
+        else if (task.target.kind === 'new_once') text = t('cliTargetNewOnce')
+        else text = t('cliTargetNew')
+        const workspace = workspaces.find(candidate => candidate.id === task.target.workspaceId)
+        return workspace ? text + ' · ' + workspace.title : text
+      }
+
+      const taskFilter = task => {
+        if (task.paused === true) return 'paused'
+        if (task.schedule && task.schedule.kind === 'at' && task.running !== true && !Number.isFinite(task.nextRunAt)) return 'ended'
+        return 'active'
+      }
+      const filterCounts = { active: 0, paused: 0, ended: 0 }
+      for (const task of tasks) filterCounts[taskFilter(task)] += 1
+      const visibleTasks = filter === 'all' ? tasks : tasks.filter(task => taskFilter(task) === filter)
+
+      const field = (label, input) => h('label', { className: 'ds-field' },
+        h('span', { className: 'ds-fieldLabel' }, label),
+        input,
+      )
+
+      if (cli === null) {
+        return h('div', { className: 'ds-panel ds-tabPanel' },
+          h('div', { className: 'ds-empty' }, t('cliUnavailable')),
+        )
+      }
+
+      return h('div', { className: 'ds-cliLayout' },
+        h('div', { className: 'ds-cliHead' },
+          h('div', null,
+            h('h3', { className: 'ds-sectionTitle' }, t('tabCli')),
+            h('div', { className: 'ds-emptyHint' }, t('cliPromptEmpty')),
+          ),
+          h('button', {
+            type: 'button',
+            className: 'ds-link',
+            disabled: busy,
+            onClick: () => { setEditor(newForm()); setOpenRunTask(null) },
+          }, t('cliNew')),
+        ),
+        h('div', { className: 'ds-cliFilters', role: 'group' },
+          [['active', 'cliFilterActive'], ['paused', 'cliFilterPaused'], ['ended', 'cliFilterEnded'], ['all', 'cliFilterAll']].map(([value, key]) => h('button', {
+            key: value,
+            type: 'button',
+            className: 'ds-cliFilter',
+            'data-on': filter === value ? '1' : '0',
+            'aria-pressed': filter === value ? 'true' : 'false',
+            onClick: () => setFilter(value),
+          }, t(key), h('span', { className: 'ds-cliFilterCount' }, String(value === 'all' ? tasks.length : filterCounts[value])))),
+        ),
+        message === '' ? null : h('div', { className: 'ds-cliMessage' }, message),
+        editor === null ? null : h('div', { className: 'ds-panel ds-cliEditor' },
+          h('div', { className: 'ds-cliEditorHead' }, h('strong', null, editor.id === null ? t('cliNew') : t('cliEdit'))),
+          h('div', { className: 'ds-formGrid' },
+            field(t('cliName'), h('input', { value: editor.name, onChange: event => update('name', event.target.value) })),
+            field(t('cliScript'), h('input', { value: editor.scriptPath, onChange: event => update('scriptPath', event.target.value), placeholder: '/path/to/script.sh' })),
+            field(t('cliArgs'), h('div', { className: 'ds-args' },
+              editor.args.map((arg, index) => h('div', { key: index, className: 'ds-argRow' },
+                h('input', { value: arg, onChange: event => updateArg(index, event.target.value) }),
+                h('button', { type: 'button', className: 'ds-argBtn', disabled: busy, onClick: () => removeArg(index) }, '-'),
+              )),
+              h('button', { type: 'button', className: 'ds-argBtn ds-argAdd', disabled: busy, onClick: addArg }, '+'),
+            )),
+            field(t('cliCwd'), h('select', { value: editor.cwdWorkspaceId, onChange: event => update('cwdWorkspaceId', event.target.value) },
+              h('option', { value: '' }, t('cliCwd')),
+              workspaces.map(workspace => h('option', { key: workspace.id, value: workspace.id }, workspace.title + ' · ' + workspace.path)),
+            )),
+            field(t('cliSchedule'), h('select', { value: editor.scheduleKind, onChange: event => update('scheduleKind', event.target.value) },
+              h('option', { value: 'cron' }, t('cliCron')),
+              h('option', { value: 'at' }, t('cliOnce')),
+            )),
+            editor.scheduleKind === 'cron'
+              ? field(t('cliCron'), h('input', { value: editor.cron, onChange: event => update('cron', event.target.value), placeholder: '*/30 * * * *' }))
+              : field(t('cliOnce'), h('input', { type: 'datetime-local', value: editor.at, onChange: event => update('at', event.target.value) })),
+            field(t('cliTimeout'), h('input', { type: 'number', min: 1, max: 3600, value: editor.timeoutSec, onChange: event => update('timeoutSec', event.target.value) })),
+            field(t('cliCondition'), h('select', { value: editor.condition, onChange: event => update('condition', event.target.value) },
+              h('option', { value: 'always' }, t('cliConditionAlways')),
+              h('option', { value: 'failure' }, t('cliConditionFailure')),
+              h('option', { value: 'success' }, t('cliConditionSuccess')),
+              h('option', { value: 'regex' }, t('cliConditionRegex')),
+            )),
+            editor.condition === 'regex'
+              ? field(t('cliRegex'), h('input', { value: editor.conditionRegex, onChange: event => update('conditionRegex', event.target.value) }))
+              : null,
+            field(t('cliTarget'), h('select', { value: editor.targetKind, onChange: event => update('targetKind', event.target.value) },
+              h('option', { value: 'session' }, t('cliTargetSession')),
+              h('option', { value: 'new_once' }, t('cliTargetNewOnce')),
+              h('option', { value: 'new_once_ttl' }, t('cliTargetTtl')),
+              h('option', { value: 'new' }, t('cliTargetNew')),
+            )),
+            field(t('cliTargetWorkspace'), h('select', { value: editor.targetWorkspaceId, onChange: event => changeTargetWorkspace(event.target.value) },
+              h('option', { value: '' }, t('cliTargetWorkspace')),
+              workspaces.map(workspace => h('option', { key: workspace.id, value: workspace.id }, workspace.title + ' · ' + workspace.path)),
+            )),
+            editor.targetKind === 'session'
+              ? field(t('cliSelectSession'), h('select', { value: editor.sessionId, onChange: event => update('sessionId', event.target.value) },
+                h('option', { value: '' }, t('cliSelectSession')),
+                sessions.filter(session => session.workspaceId === editor.targetWorkspaceId).map(session => h('option', { key: session.id, value: session.id }, (session.title || session.id) + ' · ' + session.id)),
+              ))
+              : null,
+            editor.targetKind === 'new_once_ttl'
+              ? field(t('cliTargetTtl'), h('select', { value: editor.ttlDays, onChange: event => update('ttlDays', event.target.value) },
+                h('option', { value: '1' }, '1'), h('option', { value: '7' }, '7'), h('option', { value: '30' }, '30'),
+              ))
+              : null,
+            field(t('cliPrompt'), h('textarea', { rows: 5, value: editor.promptTemplate, onChange: event => update('promptTemplate', event.target.value) })),
+          ),
+          h('div', { className: 'ds-hint' }, t('cliPromptHint')),
+          h('div', { className: 'ds-cliActions' },
+            h('button', { type: 'button', className: 'ds-link', disabled: busy, onClick: () => { void save() } }, t('cliSave')),
+            h('button', { type: 'button', className: 'ds-link', disabled: busy, onClick: () => setEditor(null) }, t('cliCancel')),
+          ),
+        ),
+        h('div', { className: 'ds-cliList' },
+          visibleTasks.length === 0 ? h('div', { className: 'ds-panel ds-empty' }, tasks.length === 0 ? t('cliNoTasks') : t('cliNoFilterTasks')) : visibleTasks.map(task => {
+            const taskRuns = runsByTask.get(task.id) || []
+            const lastRun = runs.find(run => run.id === task.lastRunId) || null
+            const latestDeliveryRun = task.target.kind === 'new'
+              ? runs.find(run => run.taskId === task.id && run.delivery && run.delivery.sessionId) || null
+              : null
+            const relatedSessionId = task.target.kind === 'session'
+              ? task.target.sessionId
+              : task.target.kind === 'new'
+                ? (latestDeliveryRun ? latestDeliveryRun.delivery.sessionId : null)
+                : task.currentSessionId || null
+            const relatedLabel = task.target.kind === 'new' ? t('cliRecentSession') : t('cliRelatedSession')
+            const relatedSession = relatedSessionId === null ? null : sessions.find(session => session.id === relatedSessionId) || null
+            const relatedTitle = relatedSession ? (relatedSession.title || relatedSession.id) : relatedSessionId
+            return h('div', { key: task.id, className: 'ds-panel ds-cliTask', 'data-status': task.running ? 'running' : task.paused ? 'paused' : 'active' },
+              h('div', { className: 'ds-cliTaskHead' },
+                h('div', { className: 'ds-cliTaskTitle' }, task.name),
+                h('span', { className: 'ds-cliStatus' }, statusText(task)),
+              ),
+              h('div', { className: 'ds-cliTaskMeta' },
+                h('span', null, task.schedule.kind === 'cron' ? task.schedule.expression : t('cliOnce')),
+                h('span', null, targetText(task)),
+                h('span', null, Number.isFinite(task.nextRunAt) ? t('crontabNext') + ' ' + dayClock(task.nextRunAt) : t('crontabNoNext')),
+              ),
+              h('div', { className: 'ds-cliTaskMeta' },
+                h('span', null, relatedLabel),
+                relatedSessionId === null
+                  ? h('span', { className: 'ds-cliSessionEmpty' }, t('cliNoRelatedSession'))
+                  : typeof onOpenSession === 'function'
+                    ? h('button', { type: 'button', className: 'ds-sessionLink', title: relatedSessionId, onClick: () => {
+                      try { onOpenSession(relatedSessionId) } catch { /* conversation unavailable */ }
+                    } }, relatedTitle)
+                    : h('span', null, relatedTitle),
+              ),
+              h('div', { className: 'ds-cliTaskMeta' },
+                h('span', null, lastRun
+                  ? t('cliLogs') + ' · ' + lastRun.status + ' · ' + lagText(lastRun.durationMs)
+                  : t('cliNoRuns')),
+              ),
+              h('div', { className: 'ds-cliTaskActions' },
+                h('button', { type: 'button', className: 'ds-link', disabled: busy, onClick: () => { void act('run', { id: task.id }) } }, t('cliRunNow')),
+                h('button', { type: 'button', className: 'ds-link', disabled: busy, onClick: () => { void act(task.paused ? 'resume' : 'pause', { id: task.id }) } }, task.paused ? t('cliResume') : t('cliPause')),
+                h('button', { type: 'button', className: 'ds-link', disabled: busy, onClick: () => { setEditor(editForm(task)); setOpenRunTask(null) } }, t('cliEdit')),
+                h('button', { type: 'button', className: 'ds-link', disabled: busy, onClick: () => setOpenRunTask(current => current === task.id ? null : task.id) }, t('cliLogs')),
+                task.target.kind === 'new_once' || task.target.kind === 'new_once_ttl'
+                  ? h('button', { type: 'button', className: 'ds-link', disabled: busy, onClick: () => { void act('reset_session', { id: task.id }) } }, t('cliResetSession'))
+                  : null,
+                h('button', { type: 'button', className: 'ds-link ds-linkDanger', disabled: busy, onClick: () => {
+                  if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(t('cliDelete') + ' ' + task.name + '?')) return
+                  void act('delete', { id: task.id })
+                } }, t('cliDelete')),
+              ),
+              openRunTask === task.id
+                ? h('div', { className: 'ds-cliHistory' },
+                  taskRuns.length === 0 ? h('div', { className: 'ds-emptyHint' }, t('cliNoRuns')) : taskRuns.slice(0, 12).map(run => h('div', { key: run.id, className: 'ds-cliRun' },
+                    h('div', { className: 'ds-cliRunMeta' },
+                      h('span', null, dayClock(run.startedAt)),
+                      h('span', null, run.status),
+                      h('span', null, t('cliExit') + ' ' + (run.exitCode === null ? '--' : run.exitCode)),
+                      h('span', null, lagText(run.durationMs)),
+                      h('span', null, run.delivery ? run.delivery.status : '--'),
+                    ),
+                    (run.stdout || run.stderr) ? h('pre', { className: 'ds-cliOutput' },
+                      (run.stdout || '') + (run.stderr ? (run.stdout ? '\n' : '') + run.stderr : '')) : null,
+                  )),
+                )
+                : null,
+            )
+          }),
+        ),
+      )
+    }
+
+    function CrontabTab({ t, crontab, onAction, onRefresh }) {
+      const [busy, setBusy] = useState(false)
+      const [message, setMessage] = useState('')
+      const act = async (payload) => {
+        setBusy(true)
+        setMessage('')
+        try {
+          await onAction(payload)
+          await onRefresh()
+        } catch (error) {
+          setMessage(error && error.message ? error.message : String(error))
+        } finally {
+          setBusy(false)
+        }
+      }
+      if (crontab === null) {
+        return h('div', { className: 'ds-panel ds-tabPanel' },
+          h('div', { className: 'ds-empty' }, t('cliUnavailable')),
+        )
+      }
+      const unsupported = crontab.supported !== true
+      const enabled = crontab.enabled === true
+      const jobs = Array.isArray(crontab.jobs) ? crontab.jobs : []
+      return h('div', { className: 'ds-panel ds-tabPanel ds-cronPanel' },
+        h('div', { className: 'ds-cliHead' },
+          h('div', null,
+            h('h3', { className: 'ds-sectionTitle' }, t('crontabTitle')),
+            h('div', { className: 'ds-emptyHint' }, t('crontabReadOnly')),
+          ),
+          h('label', { className: 'ds-cronSwitch' },
+            h('input', {
+              type: 'checkbox',
+              checked: enabled,
+              disabled: unsupported || busy,
+              onChange: event => { void act({ enabled: event.target.checked }) },
+            }),
+            t('crontabSwitch'),
+          ),
+        ),
+        unsupported ? h('div', { className: 'ds-empty' }, t('crontabUnsupported'))
+          : !enabled ? h('div', { className: 'ds-empty' }, t('crontabOff'))
+            : crontab.error ? h('div', { className: 'ds-cliMessage' }, t('crontabError') + ': ' + crontab.error)
+              : jobs.length === 0 ? h('div', { className: 'ds-empty' }, t('crontabEmpty'))
+                : h('div', { className: 'ds-cronTableWrap' },
+                  h('table', { className: 'ds-cronTable' },
+                    h('thead', null, h('tr', null,
+                      h('th', null, t('crontabWatch')),
+                      h('th', null, t('crontabSchedule')),
+                      h('th', null, t('crontabCommand')),
+                      h('th', null, t('crontabNext')),
+                    )),
+                    h('tbody', null, jobs.map(job => h('tr', { key: job.id, 'data-watched': job.watched ? '1' : '0' },
+                      h('td', null, h('input', {
+                        type: 'checkbox',
+                        checked: job.watched === true,
+                        disabled: busy,
+                        onChange: event => {
+                          const watched = new Set(crontab.watched || [])
+                          if (event.target.checked) watched.add(job.id)
+                          else watched.delete(job.id)
+                          void act({ watched: Array.from(watched) })
+                        },
+                      })),
+                      h('td', null, h('code', null, job.schedule)),
+                      h('td', { className: 'ds-cronCommand' }, job.command),
+                      h('td', null, job.nextAt === null ? t('crontabNoNext') : dayClock(job.nextAt)),
+                    ))),
+                  ),
+                ),
+        message === '' ? null : h('div', { className: 'ds-cliMessage' }, message),
+      )
     }
 
     /** How many fixed-width cards fit a row, and how far one step moves it. */
@@ -2316,6 +3045,9 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
       const [metrics, setMetrics] = useState(null)
+      const [tab, setTab] = useState('board')
+      const [cli, setCli] = useState(null)
+      const [crontab, setCrontab] = useState(null)
       const [now, setNow] = useState(() => Date.now())
       const aliveRef = useRef(true)
       const requestRef = useRef(0)
@@ -2340,10 +3072,21 @@ window.__ModuleLoader__.load({
           if (!aliveRef.current || seq !== requestRef.current) return
           setSnap(next)
           setError(null)
+          let cliNext = null
+          let crontabNext = null
+          if (typeof props.loadCli === 'function') {
+            try { cliNext = await props.loadCli() } catch { cliNext = null }
+          }
+          if (typeof props.loadCrontab === 'function') {
+            try { crontabNext = await props.loadCrontab() } catch { crontabNext = null }
+          }
+          if (!aliveRef.current || seq !== requestRef.current) return
+          setCli(cliNext)
+          setCrontab(crontabNext)
           if (typeof props.loadMetrics === 'function') {
             const metricSeq = metricsRequestRef.current + 1
             metricsRequestRef.current = metricSeq
-            void props.loadMetrics(next).then(result => {
+            void props.loadMetrics(next, cliNext).then(result => {
               if (!aliveRef.current || metricSeq !== metricsRequestRef.current) return
               setMetrics(result)
             }).catch(() => {
@@ -2398,30 +3141,81 @@ window.__ModuleLoader__.load({
         }
         return map
       }, [metrics])
-      const runningCards = useMemo(() => view.running.map(card => ({
-        ...card,
-        metric: card.messageId === null ? null : metricByKey.get(metricKey(card.id, card.messageId)) || null,
-      })), [view.running, metricByKey])
+      const officialCards = useMemo(() => view.cards.map(card => ({ ...card, source: 'official' })), [view.cards])
+      const cliCards = useMemo(() => {
+        if (cli === null || !Array.isArray(cli.tasks)) return []
+        const runs = Array.isArray(cli.runs) ? cli.runs : []
+        const runById = new Map(runs.map(run => [run.id, run]))
+        return cli.tasks.map(task => {
+          const lastRun = task.lastRunId ? runById.get(task.lastRunId) || null : null
+          let status = 'waiting'
+          if (task.running === true) status = 'running'
+          else if (task.paused === true) status = 'paused'
+          else if (!Number.isFinite(task.nextRunAt)) status = 'ended'
+          const at = status === 'waiting' && Number.isFinite(task.nextRunAt) ? task.nextRunAt : null
+          const rule = task.schedule && task.schedule.kind === 'cron'
+            ? task.schedule.expression
+            : task.schedule && task.schedule.kind === 'at'
+              ? t('cliOnce') + ' · ' + dayClock(task.schedule.at)
+              : ''
+          return {
+            id: 'cli:' + task.id,
+            title: task.name,
+            status,
+            rule,
+            at,
+            lastAt: Number.isFinite(task.lastRunAt) ? task.lastRunAt : null,
+            sessionId: task.currentSessionId || (lastRun && lastRun.delivery && lastRun.delivery.sessionId) || null,
+            messageId: lastRun && lastRun.delivery ? lastRun.delivery.messageId || null : null,
+            targetSessionId: task.currentSessionId || null,
+            source: 'cli',
+            cliTask: task,
+            lastRun,
+            metric: task.running === true && Number.isFinite(task.runStartedAt)
+              ? { found: true, running: true, startedAt: task.runStartedAt }
+              : null,
+            onOpen: () => setTab('cli'),
+          }
+        })
+      }, [cli, now, t])
+      const unifiedCards = useMemo(() => {
+        const cards = [...officialCards, ...cliCards]
+        cards.sort((left, right) => {
+          const rank = (STATUS_RANK[left.status] === undefined ? 3 : STATUS_RANK[left.status])
+            - (STATUS_RANK[right.status] === undefined ? 3 : STATUS_RANK[right.status])
+          if (rank !== 0) return rank
+          const leftAt = left.at === null ? Infinity : left.at
+          const rightAt = right.at === null ? Infinity : right.at
+          if (leftAt !== rightAt) return leftAt - rightAt
+          return String(left.title).localeCompare(String(right.title))
+        })
+        return cards
+      }, [officialCards, cliCards])
+      const runningCards = useMemo(() => unifiedCards.filter(card => card.status === 'running').map(card => (
+        card.source === 'official' && card.messageId !== null
+          ? { ...card, metric: metricByKey.get(metricKey(card.id, card.messageId)) || null }
+          : card
+      )), [unifiedCards, metricByKey])
       const kpi = useMemo(() => {
         let running = 0
         let soon = 0
         let waiting = 0
         let unscheduled = 0
-        for (const card of view.cards) {
+        for (const card of unifiedCards) {
           if (card.status === 'running') running += 1
           else if (card.status === 'waiting') {
             if (card.at !== null && card.at > now && card.at - now <= TASK_SOON_MS) soon += 1
             else waiting += 1
           } else if (card.status === 'paused' || card.status === 'ended') unscheduled += 1
         }
-        return { total: view.cards.length, running, soon, waiting, unscheduled }
-      }, [view.cards, now])
+        return { total: unifiedCards.length, running, soon, waiting, unscheduled }
+      }, [unifiedCards, now])
       const alerts = useMemo(() => {
         const list = []
         const push = (key, level, title, detail, at, rank, taskTitle) => {
           list.push({ key, level, title, detail, rank, taskTitle, at: Number.isFinite(at) ? at : 0 })
         }
-        for (const card of view.cards) {
+        for (const card of unifiedCards) {
           const metric = card.messageId === null
             ? null
             : metricByKey.get(metricKey(card.id, card.messageId)) || null
@@ -2441,10 +3235,23 @@ window.__ModuleLoader__.load({
           if (card.status === 'waiting' && card.at !== null && card.at <= now) {
             push(card.id + ':overdue', 'warn', t('alertOverdue'), t('alertOverdueDetail'), card.at, 5, card.title)
           }
+          if (card.source === 'cli' && card.lastRun) {
+            const run = card.lastRun
+            if (run.status === 'failed') {
+              push(card.id + ':cli-failed', 'error', t('alertCliExecutionFailed'),
+                t('alertCliExecutionFailedDetail') + (run.exitCode === null ? '' : ' · ' + t('cliExit') + ' ' + run.exitCode),
+                run.endedAt, 0, card.title)
+            } else if (run.status === 'timeout') {
+              push(card.id + ':cli-timeout', 'warn', t('alertCliTimeout'), t('alertCliTimeoutDetail'), run.endedAt, 1, card.title)
+            }
+            if (run.delivery && run.delivery.status === 'failed') {
+              push(card.id + ':cli-delivery', 'error', t('alertCliDeliveryFailed'), t('alertCliDeliveryFailedDetail'), run.endedAt, 2, card.title)
+            }
+          }
         }
         list.sort((left, right) => left.rank - right.rank || right.at - left.at)
         return list
-      }, [view.cards, metricByKey, now, t])
+      }, [unifiedCards, metricByKey, now, t])
       const efficiency = useMemo(() => {
         const rows = metrics && Array.isArray(metrics.metrics) ? metrics.metrics : []
         const completed = rows.filter(row => row && row.found && Number.isFinite(row.durationMs) && Number.isFinite(row.endedAt))
@@ -2498,6 +3305,23 @@ window.__ModuleLoader__.load({
         }
         return { tokens: tokenRows > 0 ? tokens : null, tokenRows, apiCalls, steps, toolCalls }
       }, [metrics, now])
+      const nextAll = useMemo(() => {
+        let next = view.next
+        if (cli !== null && Array.isArray(cli.tasks)) {
+          for (const task of cli.tasks) {
+            if (task.paused === true || !Number.isFinite(task.nextRunAt) || task.nextRunAt <= now) continue
+            if (next === null || task.nextRunAt < next.at) next = { at: task.nextRunAt, title: task.name }
+          }
+        }
+        return next
+      }, [view.next, cli, now])
+      const todayCliCount = useMemo(() => {
+        if (cli === null || !Array.isArray(cli.runs)) return 0
+        const dayStart = startOfDay(now)
+        const dayEnd = dayStart + DAY_MS
+        return cli.runs.filter(run => Number.isFinite(run.startedAt)
+          && run.startedAt >= dayStart && run.startedAt < dayEnd).length
+      }, [cli, now])
       const ready = snap !== null
       // Lane geometry is expanded once per window: the day and month keys only
       // change at their boundary, while each point's colour follows the clock.
@@ -2563,9 +3387,10 @@ window.__ModuleLoader__.load({
           pending.clear()
         }, TASK_FLIP_MS + 90)
       })
-      const nextIn = view.next === null ? null : view.next.at - now
+      const nextIn = nextAll === null ? null : nextAll.at - now
       // A catalog wider than the history fan-out makes today's count a floor.
-      const countText = !ready ? '--' : view.capped ? t('cappedPrefix') + view.todayCount : String(view.todayCount)
+      const todayCount = view.todayCount + todayCliCount
+      const countText = !ready ? '--' : view.capped ? t('cappedPrefix') + todayCount : String(todayCount)
 
       const head = h('div', { className: 'ds-head' },
         h('div', { className: 'ds-brand' },
@@ -2613,7 +3438,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ds-num' }, countText),
             h('span', { className: 'ds-unit' }, t('todayUnit')),
           ),
-          h(StatTicks, { count: view.todayCount }),
+          h(StatTicks, { count: todayCount }),
         ),
         h('div', { className: 'ds-stat' },
           h('div', { className: 'ds-statLabel', title: t('onTimeHint') }, t('onTimeRate')),
@@ -2629,10 +3454,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ds-statLabel' }, t('nextRun')),
           h('div', { className: 'ds-statValue' },
             h('span', { className: 'ds-num ds-countdown' },
-              view.next === null ? '--:--:--' : countdownText(nextIn)),
+              nextAll === null ? '--:--:--' : countdownText(nextIn)),
           ),
-          h('div', { className: 'ds-statSub', title: view.next === null ? t('noNext') : view.next.title },
-            view.next === null ? t('noNext') : view.next.title),
+          h('div', { className: 'ds-statSub', title: nextAll === null ? t('noNext') : nextAll.title },
+            nextAll === null ? t('noNext') : nextAll.title),
         ),
         h('div', { className: 'ds-stat ds-statAnalysis' },
           h('div', { className: 'ds-statLabel', title: t('avgDurationHint') }, t('avgDuration')),
@@ -2676,7 +3501,7 @@ window.__ModuleLoader__.load({
       const openTasks = typeof props.openTasks === 'function' ? props.openTasks : null
 
       const cardsSection = h('div', { className: 'ds-cardsWrap', ref: cardsWrapRef },
-        view.cards.length === 0
+        unifiedCards.length === 0
           ? h('div', { className: 'ds-panel' },
             h('div', { className: 'ds-empty' }, t('emptyTasks')),
             h('div', { className: 'ds-emptyHint' }, t('emptyTasksHint')),
@@ -2788,29 +3613,52 @@ window.__ModuleLoader__.load({
       const allTasksSection = h('aside', { className: 'ds-panel ds-taskAside', 'aria-label': t('allTasks') },
         h(SectionHead, {
           title: t('allTasks'),
-          count: view.taskCount > 0 ? t('taskCountUnit').replace('{n}', view.taskCount) : '',
+          count: unifiedCards.length > 0 ? t('taskCountUnit').replace('{n}', unifiedCards.length) : '',
           t,
         }),
-        h(TaskList, { cards: view.cards, now, t, openTasks: props.openTasks }),
+        h(TaskList, { cards: unifiedCards, now, t, openTasks: props.openTasks }),
       )
+
+      const tabBar = h('div', { className: 'ds-tabs', role: 'tablist', 'aria-label': t('title') },
+        [['board', 'tabBoard'], ['cli', 'tabCli'], ['crontab', 'tabCrontab']].map(([id, label]) => h('button', {
+          key: id,
+          type: 'button',
+          role: 'tab',
+          className: 'ds-tab',
+          'data-on': tab === id ? '1' : '0',
+          'aria-selected': tab === id ? 'true' : 'false',
+          onClick: () => setTab(id),
+        }, t(label))),
+      )
+      const cliAction = typeof props.cliAction === 'function' ? props.cliAction : async () => ({ ok: false })
+      const crontabAction = typeof props.crontabAction === 'function' ? props.crontabAction : async () => ({ ok: false })
+      const boardContent = [
+        kpiBar,
+        stats,
+        h('div', { className: 'ds-hint' }, t('dataHint')),
+        banner,
+        ready ? h('div', { className: 'ds-mainGrid' },
+          h('div', { className: 'ds-mainCol' },
+            topRow,
+            recordsSection,
+          ),
+          allTasksSection,
+        ) : fallback,
+        h('div', { className: 'ds-note' }, t('note')),
+      ]
+      const tabContent = tab === 'board'
+        ? boardContent
+        : tab === 'cli'
+          ? h(CliTab, { t, cli, now, onAction: cliAction, onRefresh: () => refresh(true), onOpenSession: props.openSession })
+          : h(CrontabTab, { t, crontab, onAction: crontabAction, onRefresh: () => refresh(true) })
 
       return h('div', { className: 'ds-page' },
         h('div', { className: 'ds-grid', 'aria-hidden': true }),
         h('div', { className: 'ds-scroll' },
           h('div', { className: 'ds-inner' },
             head,
-            kpiBar,
-            stats,
-            h('div', { className: 'ds-hint' }, t('dataHint')),
-            banner,
-            ready ? h('div', { className: 'ds-mainGrid' },
-              h('div', { className: 'ds-mainCol' },
-                topRow,
-                recordsSection,
-              ),
-              allTasksSection,
-            ) : fallback,
-            h('div', { className: 'ds-note' }, t('note')),
+            tabBar,
+            tabContent,
           ),
         ),
       )
@@ -2827,7 +3675,11 @@ window.__ModuleLoader__.load({
       const injected = {
         t,
         load: () => loadSnapshot(ctx.remote),
-        loadMetrics: snapshot => readMetricsFromHost(snapshot),
+        loadMetrics: (snapshot, cliState) => readMetricsFromHost(snapshot, cliState),
+        loadCli: loadCliState,
+        loadCrontab: loadCrontabState,
+        cliAction,
+        crontabAction,
         subscribe: listener => subscribeChanged(ctx, listener),
         // The shipped Automation tasks page owns the `schedules` panel; opening
         // it from the empty state keeps the user one click from creating a task.

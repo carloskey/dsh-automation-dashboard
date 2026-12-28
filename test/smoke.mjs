@@ -228,14 +228,14 @@ function renderComponent(component, props, seed) {
   return flatten(component(props))
 }
 
-const pageSeed = (snapValue, errorValue, busyValue, metricsValue, nowValue, recordTab) => [
-  snapValue, errorValue, busyValue, metricsValue, nowValue,
+const pageSeed = (snapValue, errorValue, busyValue, metricsValue, nowValue, recordTab, cliValue = null, crontabValue = null, tabValue = 'board') => [
+  snapValue, errorValue, busyValue, metricsValue, tabValue, cliValue, crontabValue, nowValue,
   { current: true }, { current: 0 }, { current: null }, { current: null },
   { current: null }, { current: null }, { current: null },
   ...(recordTab === undefined ? [] : [recordTab]),
 ]
 
-// The page needs its state slots pre-seeded: snapshot, error, busy, metrics, now, refs.
+// The page needs its state slots pre-seeded: snapshot, error, busy, metrics, tab, cli, crontab, now, refs.
 const pageProps = { t: snapshot.t, load: snapshot.load, subscribe: snapshot.subscribe }
 const pageTree = renderComponent(
   findPage(),
@@ -320,7 +320,9 @@ const soonTones = soonRows.map(node => node.props['data-tone'])
 if (soonTones.join(',') !== 'running,soon,waiting,paused,ended') {
   throw new Error('tasks inside the soon window should use the soon tone: ' + soonTones.join(','))
 }
-if (!soonRows[1].children[0].children[1].children[1].children[0].includes('即将执行')) {
+if (!soonRows.some(row => flatten(row).some(node => node.type !== undefined
+  && node.props.className === 'ds-thStatus'
+  && String(node.children[0]).includes('即将执行')))) {
   throw new Error('soon task label missing')
 }
 console.log('OK: waiting tasks within 30 minutes switch to the soon tone')
@@ -466,3 +468,60 @@ if (zhKeys.join() !== enKeys.join()) throw new Error('zh/en key mismatch')
 console.log('\nlocale keys:', zhKeys.length, 'balanced across zh/en')
 console.log('style tags injected:', styles.length)
 console.log('\nALL CHECKS PASSED')
+
+// CLI task tab and crontab tab render with their own state.
+const cliFixture = {
+  tasks: [{
+    id: 'cli-1', name: '日报采集', scriptPath: '/bin/echo', args: ['ok'], cwd: '/tmp', cwdWorkspaceId: 'w1',
+    schedule: { kind: 'cron', expression: '*/5 * * * *' }, timeoutMs: 60000,
+    condition: 'always', conditionRegex: '', target: { kind: 'new_once', workspaceId: 'w1' },
+    promptTemplate: 'out {{stdout}}', paused: false, running: false,
+    nextRunAt: now + 60000, lastRunAt: now - 1000, lastRunId: 'run-1',
+    currentSessionId: 's1', currentSessionCreatedAt: now, createdAt: now,
+  }],
+  workspaces: [{ id: 'w1', title: '工作区 A', path: '/tmp' }],
+  runs: [{
+    id: 'run-1', taskId: 'cli-1', taskName: '日报采集', status: 'success', exitCode: 0,
+    durationMs: 1000, startedAt: now - 2000, endedAt: now - 1000, stdout: 'ok', stderr: '',
+    delivery: { status: 'delivered', messageId: 'm9', sessionId: 's1' },
+  }],
+  serverNow: now,
+}
+const cliTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, null, now, undefined, cliFixture, null, 'cli'))
+const cliText = flatten(cliTree).filter(node => node.type === undefined).join(' ')
+if (!cliText.includes('日报采集') || !cliText.includes('新建任务')) throw new Error('CLI tab did not render')
+if (!flatten(cliTree).some(node => node.type !== undefined && typeof node.props.className === 'string' && node.props.className.includes('ds-cliTask'))) throw new Error('CLI task row missing')
+if (!cliText.includes('关联会话') || !cliText.includes('s1')) throw new Error('related session missing from CLI task')
+const cliFilters = cliTree.filter(node => node.type !== undefined && node.props.className === 'ds-cliFilter')
+if (cliFilters.length !== 4 || cliFilters[0].props['data-on'] !== '1') throw new Error('CLI status filter tabs missing: ' + cliFilters.length + ' ' + cliFilters.map(node => node.props['data-on']).join(','))
+console.log('OK: CLI task tab renders')
+
+const crontabFixture = {
+  supported: true, enabled: true, watched: ['c1'],
+  jobs: [{ id: 'c1', schedule: '*/5 * * * *', command: '/bin/echo hi', nextAt: now + 60000, watched: true }],
+}
+const crontabTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, null, now, undefined, null, crontabFixture, 'crontab'))
+const crontabText = flatten(crontabTree).filter(node => node.type === undefined).join(' ')
+if (!crontabText.includes('Crontab 监控') || !crontabText.includes('/bin/echo hi')) throw new Error('Crontab tab did not render')
+console.log('OK: Crontab tab renders selected schedule')
+
+// Unified board includes a running CLI task in KPIs and both task lists.
+const cliBoard = {
+  tasks: [{ ...cliFixture.tasks[0], running: true, runStartedAt: now - 2 * 60 * 1000, nextRunAt: null, lastRunId: 'run-1' }],
+  workspaces: cliFixture.workspaces,
+  runs: cliFixture.runs,
+  serverNow: now,
+}
+const unifiedTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, null, now, undefined, cliBoard, null, 'board'))
+const unifiedNodes = flatten(unifiedTree).filter(node => node.type !== undefined)
+const unifiedText = flatten(unifiedTree).filter(node => node.type === undefined).join(' ')
+if (!unifiedText.includes('日报采集')) throw new Error('CLI task missing from unified board')
+if (!unifiedNodes.some(node => node.props.className === 'ds-thRow' && node.props['data-task-id'] === 'cli:cli-1')) {
+  throw new Error('CLI task missing from all-task list')
+}
+if (!unifiedNodes.some(node => node.props.className === 'ds-cardOuter ds-rowCard' && node.props['data-card-id'] === 'cli:cli-1')) {
+  throw new Error('running CLI task missing from running row')
+}
+const kpiValues = unifiedNodes.filter(node => node.props.className === 'ds-kpiValue').map(node => node.children[0])
+if (kpiValues[0] !== '6' || kpiValues[1] !== '2') throw new Error('unified KPIs are wrong: ' + kpiValues.join(','))
+console.log('OK: unified board includes CLI tasks in KPIs and lists')

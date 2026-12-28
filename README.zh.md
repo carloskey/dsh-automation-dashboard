@@ -8,7 +8,7 @@
 
 <sub>截图为示例数据下的真实组件渲染，不是运行中页面的实拍。</sub>
 
-一个**只读**的自动化任务看板：新增一个左侧栏入口和它自己的主面板，不改动、不替换、不禁用官方「自动化任务」页的任何注册与功能。所有数据都来自官方 schedule 服务的既有接口，不新建任务存储。
+一个自动化任务中心：统一看板包含官方任务、本插件管理的命令行任务，以及 Linux 当前用户 crontab 的只读排期。新增左侧栏入口和自己的主面板，不修改、不替换、不禁用官方「自动化任务」页。官方任务只读；命令行任务与关注列表保存在插件自己的状态文件中。
 
 ## 挂载位置
 
@@ -16,7 +16,7 @@
 |:--|:--|:--|
 | 左侧栏图标 | `sidebar.panellist`，id `automation-dashboard`，order 20 | 官方 `schedules` 仍在 order 10，两个入口并存 |
 | 主面板 | `main`，key `automation-dashboard` | 官方页面占用 `main · schedules`，互不覆盖 |
-| Host 半 | 注册一个只读指标路由，经 `ctx.sessionQuery` 读取目标会话 | 不改官方任务与服务 |
+| Host 半 | 注册指标、命令行任务、Crontab 三类 owner-only 路由；指标经 `ctx.sessionQuery` 读取目标会话 | 不改官方任务与服务 |
 
 ## 数据来源
 
@@ -26,8 +26,32 @@
 | `schedule/history` | 每个任务最近 100 条送达回执（最多取 16 个任务） |
 | `schedule/changed` | 目录变更时刷新（350ms 合并），另有 60 秒兜底轮询 |
 | `POST /api/automation-dashboard/metrics` | 按回执里的目标会话读取 turn/step/usage 元数据 |
+| `GET/POST /api/automation-dashboard/cli` | 命令行任务 CRUD、暂停/恢复、立即运行、历史与输出 |
+| `GET/POST /api/automation-dashboard/crontab` | Linux 当前用户 crontab 开关、关注项与只读排期 |
 
-入口本身挂在 `schedule/catalog` 的访问控制下：没有该权限的 Peer 看不到入口，而不是看到一个报错的页面。Host 只返回时间、结果、步骤数和 token 计数，不返回提示词或工具内容。
+入口本身挂在 `schedule/catalog` 的访问控制下：没有该权限的 Peer 看不到入口。命令行任务与 Crontab 路由只允许 owner；Host 只返回指标元数据，不返回提示词或工具内容。命令行任务、运行历史和关注列表保存在 `<profile>/automation-dashboard/state.json`。
+
+## 页签
+
+- **看板**：官方 + 命令行统一 KPI、运行中、异常告警、效率/资源、官方运行记录、右侧带来源标签的全部任务列。
+- **命令行任务**：状态筛选（`已开启 / 已暂停 / 已结束 / 全部`，默认已开启）、新建/编辑/删除、暂停/恢复、立即运行、Prompt 模板、投递条件与目标、运行历史和输出。
+- **Crontab**：仅 Linux、默认关闭；打开后只读取当前用户 `crontab -l` 并采集被关注 job 的公开排期，不修改也不执行 crontab。
+
+命令行任务由本插件的 Host 调度器执行（Host 停机不补跑）：只运行绝对脚本路径和参数数组（用 `+` / `-` 增删参数），不经 shell；记录退出码、耗时和截断后的输出。脚本工作目录从当前 DSH 工作区中选择。投递条件支持总是 / 仅失败 / 仅成功 / 输出匹配正则。固定会话目标先选择目标工作区，再只列出该工作区下的会话；新建会话目标（永久复用、创建后复用 1/7/30 天、每次新建）也必须选择目标工作区，新会话的 cwd 和所属工作区都使用它。投递复用官方任务的 followup + 持久化确认语义。命令行任务、立即运行、暂停/恢复和 Crontab 都只允许 owner 使用。
+
+命令行任务列表会显示「关联会话」：固定会话目标显示所选会话，永久/TTL 复用显示当前复用会话，每次新建显示最近一次运行的会话；点击可直接打开该会话。
+
+根 Agent 可以通过模型工具管理命令行任务：
+
+- `cli_workspace_list`
+- `cli_task_list`
+- `cli_task_view`
+- `cli_task_create`
+- `cli_task_edit`
+- `cli_task_run`
+- `cli_task_logs`
+
+子 Agent 不可使用这些工具。`cli_task_create` 和 `cli_task_run` 会在 Host 上以用户权限执行脚本，因此工具说明要求仅在用户明确请求时使用，并在修改或运行前先查看任务与日志。
 
 ## 页面显示什么
 

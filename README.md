@@ -125,6 +125,12 @@ related current session and still offers `new session, reuse forever` /
 target to creation mode and the next delivery creates a fresh session. TTL also
 shows reuse-until/expired state and rotates on expiry.
 
+`new_once` now reserves a `sessionId` when the task is created, so the create
+tool and the task view return `target.sessionId` immediately. The first
+delivery creates that reserved Session and then rewrites the target to
+`kind: "session"`; later deliveries reuse it. `new_once_ttl` and per-run `new`
+still allocate their Session on the first delivery.
+
 TTL is measured from the current Session's creation time, not from task creation
 or the last run: `expiresAt = session.createdAt + N × 24h`. Expiry is not a
 background timer. The next delivery that actually creates a Session performs the

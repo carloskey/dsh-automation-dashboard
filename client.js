@@ -187,7 +187,7 @@ window.__ModuleLoader__.load({
       cliEndedStatus: '已结束',
       cliDeliveryDelivered: '已投递',
       cliDeliveryFailed: '投递失败',
-      cliDeliverySkipped: '未投递',
+      cliDeliverySkipped: '已执行 · 未投递',
       cliExit: '退出码',
       cliDuration: '耗时',
       cliDelivery: '投递',
@@ -433,7 +433,7 @@ window.__ModuleLoader__.load({
       cliEndedStatus: 'Ended',
       cliDeliveryDelivered: 'Delivered',
       cliDeliveryFailed: 'Delivery failed',
-      cliDeliverySkipped: 'Not delivered',
+      cliDeliverySkipped: 'Executed · not delivered',
       cliExit: 'Exit code',
       cliDuration: 'Duration',
       cliDelivery: 'Delivery',
@@ -778,7 +778,7 @@ window.__ModuleLoader__.load({
       '.tl-pt[data-s="future"]{background:transparent;border:1px solid var(--ds-future)}',
       '.tl-pt[data-s="unknown"]{background:transparent;border:1px solid var(--ds-line-3)}',
       '.tl-pt[data-s="failed"]{background:var(--ds-red);box-shadow:0 0 8px var(--ds-red-glow)}',
-      '.tl-pt[data-s="skipped"]{background:transparent;border:1.5px solid var(--ds-slate)}',
+      '.tl-pt[data-s="skipped"]{background:var(--ds-slate);border:1px solid var(--ds-slate);box-shadow:0 0 7px var(--ds-slate)}',
       '.tl-pt[data-s="live"]{width:9px;height:9px;margin:-4.5px 0 0 -4.5px;background:var(--ds-cyan);',
       'box-shadow:0 0 12px var(--ds-cyan)}',
       '.tl-pt[data-s="live"]::after{content:"";position:absolute;inset:-5px;border-radius:50%;',
@@ -805,7 +805,7 @@ window.__ModuleLoader__.load({
       '.tl-lg i[data-s="future"]{border:1px solid var(--ds-future)}',
       '.tl-lg i[data-s="unknown"]{border:1px solid var(--ds-line-3)}',
       '.tl-lg i[data-s="failed"]{background:var(--ds-red);box-shadow:0 0 6px var(--ds-red-glow)}',
-      '.tl-lg i[data-s="skipped"]{border:1.5px solid var(--ds-slate)}',
+      '.tl-lg i[data-s="skipped"]{background:var(--ds-slate);border:1px solid var(--ds-slate)}',
       '.tl-lg i[data-s="band"]{width:16px;height:7px;border-radius:2px;background-color:var(--ds-cyan-glow);',
       'background-image:repeating-linear-gradient(90deg,var(--ds-cyan) 0 1.5px,transparent 1.5px 5px)}',
       '.ds-empty{padding:6px 0 2px;font-size:12px;line-height:18px;color:var(--ds-t3)}',
@@ -1890,6 +1890,18 @@ window.__ModuleLoader__.load({
           source: task.kind === 'prompt' ? 'prompt' : 'cli',
         })
         laneCount += 1
+      }
+      for (const group of groups.values()) {
+        group.lanes.sort((left, right) => {
+          const running = (left.execActive === true ? 0 : 1) - (right.execActive === true ? 0 : 1)
+          if (running !== 0) return running
+          const leftAt = Number.isFinite(left.officialAt) ? left.officialAt : Infinity
+          const rightAt = Number.isFinite(right.officialAt) ? right.officialAt : Infinity
+          if (leftAt !== rightAt) return leftAt - rightAt
+          const title = String(left.title || '').localeCompare(String(right.title || ''))
+          if (title !== 0) return title
+          return String(left.id || '').localeCompare(String(right.id || ''))
+        })
       }
       const rank = group => (group.idle ? 3 : group.unit === 'month' ? 1 : group.start === startOfDay(now) ? 0 : 2)
       const ordered = [...groups.values()].sort((a, b) => {

@@ -6,11 +6,13 @@ English | [中文](README.zh.md)
 
 ![Dark theme](docs/dashboard-dark.png)
 
+![Prompt tasks with RRULE scheduling](docs/prompt-tasks.png)
+
 <sub>Screenshots are sample data rendered from the real component, not a live capture.</sub>
 
 
 A standalone sci-fi automation center for the official DSH automation tasks,
-dashboard-managed CLI tasks, and read-only Linux crontab schedules. It adds a
+dashboard-managed prompt tasks, CLI tasks, and read-only Linux crontab schedules. It adds a
 **new** left-sidebar entry and its own `main` panel; the shipped **Automation
 tasks** page keeps its registrations, its `schedules` panel key and its
 `sidebar.panellist` entry untouched.
@@ -36,11 +38,11 @@ store, and authenticated owner-only Host routes:
 | `schedule/history` | that task's saved delivery receipts (`scheduledAt`, `deliveredAt`, `targetSessionId`), limit 100, newest 16 tasks |
 | `schedule/changed` | refresh when the Host catalog changes |
 | `POST /api/automation-dashboard/metrics` | read-only turn/step/usage facts for the target Sessions named by delivery receipts |
-| `GET/POST /api/automation-dashboard/cli` | create, edit, pause, resume, run, delete, and read dashboard-managed CLI tasks and their run history |
+| `GET/POST /api/automation-dashboard/cli` | create, edit, pause, resume, run, delete, and read dashboard-managed prompt/CLI tasks and their shared run history |
 | `GET/POST /api/automation-dashboard/crontab` | the Linux current-user crontab switch, watched public schedule, and read-only job schedule |
 
 No official task storage is touched and no execution outcome is invented. The
-Host half keeps its own CLI task/run store under
+Host half keeps its own prompt/CLI task/run store under
 `<profile>/automation-dashboard/state.json`, reads target Sessions through
 `ctx.sessionQuery`, and returns only metadata (turn time, outcome, steps, token
 counters); it never returns prompt or tool content. The entry is gated on
@@ -49,12 +51,22 @@ owner-only.
 
 ## Tabs
 
-- **Board** — unified official + CLI task KPIs, running row, alerts, efficiency
+- **Board** — unified official + prompt + CLI task KPIs, running row, alerts, efficiency
   and token readouts, official run-log tabs, and one right-hand all-task list
-  with `Official` / `CLI` source badges.
+  with `Official` / `Prompt` / `CLI` source badges.
+- **Prompt tasks** — status filters, CRUD, pause/resume, run-now, prompt text,
+  RRULE/multi-time schedule and target selection, plus delivery history.
+  Prompt tasks only deliver prompts; they never execute scripts. A restart
+  catches up only the latest missed occurrence, unlike CLI tasks. TTL and
+  every-run targets can archive the previous Session; the option can also be
+  edited on an already-bound TTL task.
 - **CLI tasks** — status filters (`Enabled / Paused / Ended / All`, default
   `Enabled`), CRUD, pause/resume, run-now, prompt template, delivery condition
-  and target selection, plus run history and output tails.
+  and target selection, plus run history and output tails. The same RRULE and
+  TTL/archiving controls as prompt tasks are available here.
+- **Run-log lanes** include prompt and CLI tasks alongside official tasks,
+  marked with `PROMPT` and `CLI` badges; run points distinguish delivered,
+  failed, and skipped runs.
 - **Crontab** — Linux only, default off; when on it reads only the current
   user's `crontab -l` and collects the checked jobs' public schedules. It never
   edits or executes crontab jobs.
@@ -65,16 +77,74 @@ run an absolute script path plus argument rows (added with `+`, removed with
 The script cwd is selected from the current DSH workspaces. Delivery
 conditions are always, on failure, on success, or output regex. Fixed-session
 targets first select a target workspace and then show only that workspace's
-Sessions. New-session targets (reused forever, reused for 1/7/30 days from
+Sessions. New-session targets (reused forever, reused for 1/7/30/60/90/180 days from
 creation, or new every run) also require a target workspace, which becomes the
 new Session's cwd/workspace. Delivery uses the same followup + persistence-ack
 semantics as official scheduled tasks. CLI task management, run-now, pause/
 resume, and crontab access are owner-only.
+TTL and every-run targets can opt into `Archive the old session on rotation`:
+after the new session is created, the old session is archived; a running old
+session skips archiving and raises an alert. Manual `New session` on a TTL task
+also archives the old session.
+
+Both task tabs share schedule kinds: `cron`, one-shot `at`, `daily`, `weekly`,
+`every` (fixed interval), and official-style `rrule` (two-line DTSTART/RRULE).
+The `rrule` kind uses `@deepseek-ai/dsh-util-time`'s RRULE parser, including
+time zones, BYSETPOS, BYHOUR, BYMINUTE, BYDAY, COUNT and UNTIL. The prompt task
+tab uses the same target/session
+state machine as CLI tasks. Prompt tasks catch up only the latest missed
+occurrence on Host restart; CLI tasks do not catch up.
+
+An RRULE task is a **single task** even when the rule fires multiple times per
+day. The official two-line expression is stored verbatim and used by the Host;
+for example the workday report can schedule 09:00, 13:30 and 17:30 with:
+
+```text
+DTSTART;TZID=Asia/Shanghai:20261123T170000
+RRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,13,17;BYMINUTE=0,30;BYSETPOS=1,4,6
+```
+
+The task editor offers a schedule kind `RRULE` with a two-line textarea. The
+model-facing `prompt_task_*` and `cli_task_*` schemas accept
+`{ "kind": "rrule", "rrule": "..." }`. The Host computes the next occurrence
+with the shared DSH RRULE implementation so the two-line semantics, time zone
+and `BYSETPOS` selection match official scheduling.
 
 The CLI task list shows the task's **related session**: the fixed target
 session, the current session created for reuse (permanent or TTL), or, for a
 new-session-per-run task, the latest run's session. The related session is
 clickable and opens that conversation.
+Permanent/TTL new-session targets follow the official-style state transition:
+the first successful session creation rewrites the target to the bound Session
+and stores a `permanent` or `ttl` reuse policy. The target selector shows the
+related current session and still offers `new session, reuse forever` /
+`new session, reuse N days`; choosing one, or using `New session`, resets the
+target to creation mode and the next delivery creates a fresh session. TTL also
+shows reuse-until/expired state and rotates on expiry.
+
+TTL is measured from the current Session's creation time, not from task creation
+or the last run: `expiresAt = session.createdAt + N × 24h`. Expiry is not a
+background timer. The next delivery that actually creates a Session performs the
+rotation, binds the new Session, and starts a fresh TTL. A paused task or a CLI
+task whose delivery condition is not met does not rotate until a real delivery
+occurs. The allowed TTL values are `1, 7, 30, 60, 90, 180` days.
+
+`Archive the old session on rotation` is available for TTL targets and for
+every-run targets:
+
+- TTL rotation archives the previous bound Session after the new Session is
+  created and bound.
+- Every-run targets archive the previous run's Session after the next run
+  creates its Session.
+- Manual `New session` on a TTL task archives the old Session immediately.
+- If the old Session is still running, archiving is skipped, the new Session is
+  still used, and the board raises an alert. Archive failures are also reported
+  without blocking delivery.
+- Archiving is global: other tasks or entry points that still reference that
+  Session will also stop seeing it.
+
+The flag is stored on the task as `archiveOldSession`; it can be set through the
+task editor and through the prompt/CLI model tools. It defaults to off.
 
 Root Agents can manage CLI tasks through model-facing tools:
 
@@ -86,10 +156,38 @@ Root Agents can manage CLI tasks through model-facing tools:
 - `cli_task_run`
 - `cli_task_logs`
 
+Prompt tasks have parallel tools: `prompt_task_list`, `prompt_task_view`,
+`prompt_task_create`, `prompt_task_edit`, `prompt_task_run`, and
+`prompt_task_logs`. `cli_workspace_list` is shared.
+Prompt/CLI task create/edit inputs include the `rrule` schedule and the
+`archiveOldSession` boolean; TTL days accept `1, 7, 30, 60, 90, 180`.
+
 The tools are hidden from delegated subagents. Because `cli_task_create` and
 `cli_task_run` execute Host scripts with the user's permissions, their
 descriptions require an explicit user request and the agent should read the
 task and logs before changing or running anything.
+
+## Run feedback and run history
+
+`Run now` returns as soon as the Host has accepted the run; the UI does not
+pretend the script has finished. The clicked button becomes disabled and reads
+`Running`, and a toast says the run was submitted. The panel refreshes that task
+once per second until `running` becomes false, then replaces the toast with the
+outcome:
+
+- CLI: completed and delivered, failed with exit code, timed out, or completed
+  without delivery.
+- Prompt: prompt delivered or prompt delivery failed.
+
+The final toast includes a `Logs` action that switches the filter to `All` and
+opens that task's run history. Toasts fade after about six seconds; a long run
+shows the submitted toast first and the outcome toast later.
+
+Prompt and CLI runs share the Host's `cliRuns` store. CLI runs keep stdout,
+stderr, exit code, duration, timeout and delivery status; prompt runs keep the
+delivery record and have no stdout or exit code. The Host retains at most 80
+shared run records, the task history view shows the newest 12, and each output
+stream is capped at 16 KiB. Older records are dropped from the state file.
 
 ## What the page computes
 
@@ -132,9 +230,10 @@ task and logs before changing or running anything.
   occurrence, so future points are expanded from the stored rule around that
   anchor (cron, daily, weekly, every, and the RFC 5545 subset of RRULE that
   covers `FREQ=DAILY|WEEKLY|MONTHLY|YEARLY` with `INTERVAL`, `BYDAY`,
-  `BYHOUR`, `BYMINUTE`, `BYMONTHDAY`, `BYMONTH` and `UNTIL`). An RRULE outside
-  that subset — `COUNT`, `BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, ordinal `BYDAY` —
-  falls back to the one official occurrence instead of guessing. A past point
+  `BYHOUR`, `BYMINUTE`, `BYSECOND`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS` and
+  `UNTIL`). This browser timeline subset is narrower than the Host parser: an
+  RRULE outside it — `COUNT`, `BYWEEKNO`, `BYYEARDAY`, ordinal `BYDAY` — falls
+  back to the one committed occurrence instead of guessing. A past point
   older than the oldest retained receipt is shown as **unconfirmed**, not as a
   missed run, because retention (30 days / 200 records) cannot prove it ran.
   Paused and ended tasks show real receipts only, because they will not fire
@@ -185,7 +284,7 @@ the official **Automation tasks** panel.
 
 ## Install
 
-Requires DSH `>= 0.2.2-rc.3` (developed and verified against `0.2.2-rc.5`).
+Requires DSH `>= 0.3.0-rc.4` (developed and verified against `0.3.0-rc.4`).
 
 **Recommended — in the GUI:** open **Plugins → Add plugin**, paste
 `github:carloskey/dsh-automation-dashboard`, confirm, then enable the row if it
@@ -201,4 +300,6 @@ dsh plugin --profile web add github:carloskey/dsh-automation-dashboard
 # in ~/.dsh/profiles/web/package.json
 ```
 
-No build step, no dependencies, no install script.
+No build step and no install script. The RRULE dependency
+`@deepseek-ai/dsh-util-time` is declared in `package.json` and locked in
+`package-lock.json`.

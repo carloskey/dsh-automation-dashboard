@@ -276,7 +276,7 @@ function resetCliTaskSession(task) {
     const workspaceId = task.target.workspaceId
     task.target = task.reusePolicy.kind === 'ttl'
       ? { kind: 'new_once_ttl', ttlDays: task.reusePolicy.days, workspaceId }
-      : { kind: 'new_once', workspaceId }
+      : { kind: 'new_once', sessionId: 'session-' + randomUUID(), workspaceId }
     task.reusePolicy = null
   }
   task.currentSessionId = null
@@ -662,7 +662,21 @@ async function validateCliTask(ctx, body, existing) {
     if (input.reusePolicy !== undefined && input.reusePolicy !== null) {
       throw new Error('reusePolicy is only valid for a session target')
     }
-    target = { kind: targetInput.kind, workspaceId: targetWorkspace.id }
+    if (targetInput.kind === 'new_once') {
+      const reservedInput = typeof targetInput.sessionId === 'string' ? targetInput.sessionId.trim() : ''
+      const reservedExisting = existing !== undefined
+        && existing.target !== null && typeof existing.target === 'object'
+        && existing.target.kind === 'new_once' && typeof existing.target.sessionId === 'string'
+        ? existing.target.sessionId.trim()
+        : ''
+      target = {
+        kind: 'new_once',
+        sessionId: reservedInput !== '' ? reservedInput : (reservedExisting !== '' ? reservedExisting : 'session-' + randomUUID()),
+        workspaceId: targetWorkspace.id,
+      }
+    } else {
+      target = { kind: 'new', workspaceId: targetWorkspace.id }
+    }
   } else if (targetInput.kind === 'new_once_ttl') {
     if (input.reusePolicy !== undefined && input.reusePolicy !== null) {
       throw new Error('reusePolicy is only valid for a session target')
@@ -874,7 +888,14 @@ async function deliverCliPrompt(ctx, task, text) {
   } else {
     if (targetWorkspacePath === null) return { ok: false, error: 'Target workspace is unavailable', sessionId: null, reusable: null, messageId: null }
     const now = Date.now()
-    sessionId = 'session-' + randomUUID()
+    if (target.kind === 'new_once') {
+      if (typeof target.sessionId !== 'string' || target.sessionId.trim() === '') {
+        return { ok: false, error: 'Target Session is not reserved', sessionId: null, reusable: null, messageId: null }
+      }
+      sessionId = target.sessionId
+    } else {
+      sessionId = 'session-' + randomUUID()
+    }
     reusable = {
       sessionId,
       createdAt: now,
@@ -1373,11 +1394,11 @@ const CLI_TASK_CREATE_PROPERTIES = {
   conditionRegex: { type: 'string', description: 'Required when condition is regex.' },
   target: {
     type: 'object',
-    description: 'Delivery target. workspaceId selects the workspace; sessionId is required for kind session.',
+    description: 'Delivery target. workspaceId selects the workspace; sessionId is required for kind session and reserved for kind new_once.',
     properties: {
       kind: { type: 'string', enum: ['session', 'new_once', 'new_once_ttl', 'new'] },
       workspaceId: { type: 'string', description: 'DSH workspace id for the target. Use cli_workspace_list first.' },
-      sessionId: { type: 'string', description: 'Existing Session id for kind session.' },
+      sessionId: { type: 'string', description: 'Existing Session id for kind session, or the reserved Session id for kind new_once (generated when omitted).' },
       ttlDays: { type: 'integer', enum: [1, 7, 30, 60, 90, 180], description: 'Reuse window for kind new_once_ttl.' },
     },
     required: ['kind', 'workspaceId'],

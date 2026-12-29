@@ -93,6 +93,8 @@ await route(request('POST', {
 }), createRes, {})
 if (createRes.statusCode !== 200 || !createRes.body.ok) throw new Error('create failed: ' + JSON.stringify(createRes.body))
 const id = createRes.body.task.id
+const reservedSessionId = createRes.body.task.target.sessionId
+if (typeof reservedSessionId !== 'string' || !reservedSessionId.startsWith('session-')) throw new Error('new_once target did not reserve a Session id at creation')
 
 const fixedRes = response()
 await route(request('POST', {
@@ -127,11 +129,11 @@ if (run.delivery.status !== 'delivered') throw new Error('prompt was not deliver
 if (delivered.length !== 1 || !delivered[0].content[0].text.includes('hello-from-cli')) throw new Error('rendered prompt missing output')
 if (!delivered[0].content[0].text.includes('exit=0')) throw new Error('rendered prompt missing exit code')
 const boundTask = store.get().cliTasks[0]
-if (created.length !== 1 || boundTask.target.kind !== 'session' || boundTask.target.sessionId !== created[0]) throw new Error('new_once target did not become the created session')
+if (created.length !== 1 || boundTask.target.kind !== 'session' || boundTask.target.sessionId !== reservedSessionId || created[0] !== reservedSessionId) throw new Error('new_once target did not use the reserved session')
 if (!boundTask.reusePolicy || boundTask.reusePolicy.kind !== 'permanent') throw new Error('new_once target did not get permanent reuse policy')
 const resetRes = response()
 await route(request('POST', { action: 'reset_session', id }), resetRes, {})
-if (resetRes.statusCode !== 200 || store.get().cliTasks[0].target.kind !== 'new_once' || store.get().cliTasks[0].reusePolicy !== null) throw new Error('new-session action did not restore creation mode')
+if (resetRes.statusCode !== 200 || store.get().cliTasks[0].target.kind !== 'new_once' || store.get().cliTasks[0].reusePolicy !== null || typeof store.get().cliTasks[0].target.sessionId !== 'string' || store.get().cliTasks[0].target.sessionId === '') throw new Error('new-session action did not restore creation mode with a reserved session id')
 const saved = JSON.parse(await readFile(join(root, 'automation-dashboard', 'state.json'), 'utf8'))
 if (!Array.isArray(saved.cliRuns) || saved.cliRuns.length !== 1) throw new Error('state file not persisted')
 

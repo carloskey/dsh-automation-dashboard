@@ -474,10 +474,35 @@ const cliFixture = {
   tasks: [{
     id: 'cli-1', name: '日报采集', scriptPath: '/bin/echo', args: ['ok'], cwd: '/tmp', cwdWorkspaceId: 'w1',
     schedule: { kind: 'cron', expression: '*/5 * * * *' }, timeoutMs: 60000,
-    condition: 'always', conditionRegex: '', target: { kind: 'new_once', workspaceId: 'w1' },
+    condition: 'always', conditionRegex: '', target: { kind: 'session', sessionId: 's1', workspaceId: 'w1' }, reusePolicy: { kind: 'permanent' },
     promptTemplate: 'out {{stdout}}', paused: false, running: false,
     nextRunAt: now + 60000, lastRunAt: now - 1000, lastRunId: 'run-1',
-    currentSessionId: 's1', currentSessionCreatedAt: now, createdAt: now,
+    currentSessionId: null, currentSessionCreatedAt: null, createdAt: now,
+  }, {
+    id: 'cli-ttl', name: 'TTL 任务', scriptPath: '/bin/echo', args: [], cwd: '/tmp', cwdWorkspaceId: 'w1',
+    schedule: { kind: 'cron', expression: '0 * * * *' }, timeoutMs: 60000,
+    condition: 'always', conditionRegex: '', target: { kind: 'session', sessionId: 's-ttl', workspaceId: 'w1' },
+    reusePolicy: { kind: 'ttl', days: 7, expiresAt: now - 86400000 },
+    promptTemplate: 'out {{stdout}}', paused: false, running: false,
+    nextRunAt: now + 3600000, lastRunAt: now - 2000, lastRunId: 'run-ttl',
+    currentSessionId: null, currentSessionCreatedAt: null, createdAt: now - 8 * 86400000,
+  }, {
+    id: 'cli-new', name: '新建永久任务', scriptPath: '/bin/echo', args: [], cwd: '/tmp', cwdWorkspaceId: 'w1',
+    schedule: { kind: 'cron', expression: '0 * * * *' }, timeoutMs: 60000,
+    condition: 'always', conditionRegex: '', target: { kind: 'new_once', workspaceId: 'w1' }, reusePolicy: null,
+    promptTemplate: 'out {{stdout}}', paused: false, running: false, nextRunAt: now + 3600000,
+    currentSessionId: null, currentSessionCreatedAt: null, createdAt: now,
+  }, {
+    id: 'cli-new-ttl', name: '新建 TTL 任务', scriptPath: '/bin/echo', args: [], cwd: '/tmp', cwdWorkspaceId: 'w1',
+    schedule: { kind: 'cron', expression: '0 * * * *' }, timeoutMs: 60000,
+    condition: 'always', conditionRegex: '', target: { kind: 'new_once_ttl', ttlDays: 7, workspaceId: 'w1' }, reusePolicy: null,
+    promptTemplate: 'out {{stdout}}', paused: false, running: false, nextRunAt: now + 3600000,
+    currentSessionId: null, currentSessionCreatedAt: null, createdAt: now,
+  }, {
+    id: 'prompt-1', kind: 'prompt', name: '提示词任务', prompt: 'hello prompt',
+    schedule: { kind: 'daily', time: '09:00' }, target: { kind: 'new_once', workspaceId: 'w1' },
+    reusePolicy: null, paused: false, running: false, nextRunAt: now + 3600000,
+    currentSessionId: null, currentSessionCreatedAt: null, createdAt: now,
   }],
   workspaces: [{ id: 'w1', title: '工作区 A', path: '/tmp' }],
   runs: [{
@@ -492,9 +517,19 @@ const cliText = flatten(cliTree).filter(node => node.type === undefined).join(' 
 if (!cliText.includes('日报采集') || !cliText.includes('新建任务')) throw new Error('CLI tab did not render')
 if (!flatten(cliTree).some(node => node.type !== undefined && typeof node.props.className === 'string' && node.props.className.includes('ds-cliTask'))) throw new Error('CLI task row missing')
 if (!cliText.includes('关联会话') || !cliText.includes('s1')) throw new Error('related session missing from CLI task')
+if (!cliText.includes('新建并永久复用') || !cliText.includes('尚未创建')) throw new Error('creation modes are no longer visible')
+if (!cliText.includes('新建并复用 7 天') || !cliText.includes('已到期，下次投递新建') || !cliText.includes('上次会话')) throw new Error('expired TTL task wording missing')
+if (!cliText.includes('永久复用') || !cliText.includes('7 天轮换')) throw new Error('reuse policy labels missing')
+if (!cliText.includes('新建会话')) throw new Error('new-session action missing from bound CLI task')
 const cliFilters = cliTree.filter(node => node.type !== undefined && node.props.className === 'ds-cliFilter')
 if (cliFilters.length !== 4 || cliFilters[0].props['data-on'] !== '1') throw new Error('CLI status filter tabs missing: ' + cliFilters.length + ' ' + cliFilters.map(node => node.props['data-on']).join(','))
 console.log('OK: CLI task tab renders')
+
+const promptTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, false, null, now, undefined, cliFixture, null, 'prompt'))
+const promptText = flatten(promptTree).filter(node => node.type === undefined).join(' ')
+if (!promptText.includes('提示词任务')) throw new Error('Prompt task tab did not render')
+if (!promptText.includes('每天')) throw new Error('Prompt task schedule did not render')
+console.log('OK: prompt task tab renders')
 
 const crontabFixture = {
   supported: true, enabled: true, watched: ['c1'],
@@ -516,6 +551,7 @@ const unifiedTree = renderComponent(findPage(), pageProps, pageSeed(snap, null, 
 const unifiedNodes = flatten(unifiedTree).filter(node => node.type !== undefined)
 const unifiedText = flatten(unifiedTree).filter(node => node.type === undefined).join(' ')
 if (!unifiedText.includes('日报采集')) throw new Error('CLI task missing from unified board')
+if (!unifiedNodes.some(node => node.props.className === 'tl-src')) throw new Error('CLI task missing from timeline lanes')
 if (!unifiedNodes.some(node => node.props.className === 'ds-thRow' && node.props['data-task-id'] === 'cli:cli-1')) {
   throw new Error('CLI task missing from all-task list')
 }

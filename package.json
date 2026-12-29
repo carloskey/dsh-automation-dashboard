@@ -55,7 +55,10 @@
     "dashboard"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.3"
+    "dsh": ">=0.3.0-rc.4"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-util-time": "0.3.0-rc.4"
   },
   "scripts": {
     "test": "node test/smoke.mjs && node test/host.mjs && node test/center.mjs",

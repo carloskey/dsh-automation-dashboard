@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
+import { RRule } from '@deepseek-ai/dsh-util-time'
 
 export const name = 'automation-dashboard'
 export const inject = ['tools']
@@ -36,6 +37,7 @@ const MAX_RUN_OUTPUT = 16 * 1024
 const MAX_PROMPT_OUTPUT = 8 * 1024
 const MAX_TIMEOUT_MS = 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
+const TTL_DAYS = [1, 7, 30, 60, 90, 180]
 const CRON_FIELDS = [
   { min: 0, max: 59 },
   { min: 0, max: 23 },
@@ -216,25 +218,112 @@ function blankState() {
 
 function normalizeState(raw) {
   const state = blankState()
-  if (raw === null || typeof raw !== 'object') return state
+  if (raw === null || typeof raw !== 'object') return { state, migrated: false }
   if (raw.crontab !== null && typeof raw.crontab === 'object') {
     state.crontab.enabled = raw.crontab.enabled === true
     state.crontab.watched = Array.isArray(raw.crontab.watched)
       ? raw.crontab.watched.filter(value => typeof value === 'string')
       : []
   }
-  state.cliTasks = Array.isArray(raw.cliTasks) ? raw.cliTasks.filter(task => task && typeof task.id === 'string') : []
+  let migrated = false
+  state.cliTasks = Array.isArray(raw.cliTasks) ? raw.cliTasks.filter(task => task && typeof task.id === 'string').map(task => {
+    if (task.kind !== 'prompt' && task.kind !== 'cli') {
+      task.kind = 'cli'
+      migrated = true
+    }
+    const target = task.target !== null && typeof task.target === 'object' ? task.target : {}
+    if ((target.kind === 'new_once' || target.kind === 'new_once_ttl') && typeof task.currentSessionId === 'string' && task.currentSessionId !== '') {
+      const createdAt = Number(task.currentSessionCreatedAt)
+      if (target.kind === 'new_once') {
+        task.reusePolicy = { kind: 'permanent' }
+      } else {
+        const days = TTL_DAYS.includes(Number(target.ttlDays)) ? Number(target.ttlDays) : 7
+        task.reusePolicy = {
+          kind: 'ttl',
+          days,
+          expiresAt: Number.isFinite(createdAt) ? createdAt + days * DAY_MS : Date.now() + days * DAY_MS,
+        }
+      }
+      task.target = { kind: 'session', sessionId: task.currentSessionId, workspaceId: target.workspaceId }
+      task.currentSessionId = null
+      task.currentSessionCreatedAt = null
+      migrated = true
+    } else if (target.kind === 'session') {
+      if (task.reusePolicy && task.reusePolicy.kind === 'permanent') {
+        task.reusePolicy = { kind: 'permanent' }
+      } else if (task.reusePolicy && task.reusePolicy.kind === 'ttl') {
+        const days = TTL_DAYS.includes(Number(task.reusePolicy.days)) ? Number(task.reusePolicy.days) : 7
+        const expiresAt = Number(task.reusePolicy.expiresAt)
+        task.reusePolicy = { kind: 'ttl', days, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + days * DAY_MS }
+      } else {
+        task.reusePolicy = null
+      }
+    } else {
+      task.reusePolicy = null
+    }
+    return task
+  }) : []
   state.cliRuns = Array.isArray(raw.cliRuns) ? raw.cliRuns.filter(run => run && typeof run.id === 'string') : []
-  return state
+  return { state, migrated }
 }
 
 function nextRunForTask(task, fromMs = Date.now()) {
-  if (task.schedule === null || typeof task.schedule !== 'object') return null
-  if (task.schedule.kind === 'at') {
-    return Number.isFinite(task.schedule.at) && task.schedule.at > fromMs ? task.schedule.at : null
+  return nextRunForSchedule(task.schedule, fromMs, task.createdAt)
+}
+
+function resetCliTaskSession(task) {
+  if (task.target !== null && typeof task.target === 'object' && task.target.kind === 'session' && task.reusePolicy) {
+    const workspaceId = task.target.workspaceId
+    task.target = task.reusePolicy.kind === 'ttl'
+      ? { kind: 'new_once_ttl', ttlDays: task.reusePolicy.days, workspaceId }
+      : { kind: 'new_once', workspaceId }
+    task.reusePolicy = null
   }
-  if (task.schedule.kind !== 'cron') return null
-  try { return nextCronOccurrence(task.schedule.expression, fromMs) } catch { return null }
+  task.currentSessionId = null
+  task.currentSessionCreatedAt = null
+}
+
+async function archiveCliSession(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return null
+  const registry = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined
+  if (registry === undefined || registry === null || typeof registry.archiveSession !== 'function') {
+    return { status: 'skipped', sessionId, error: 'Session archive is unavailable' }
+  }
+  try {
+    await registry.archiveSession(sessionId)
+    return { status: 'archived', sessionId, error: null }
+  } catch (error) {
+    const message = errorText(error)
+    return {
+      status: /active/i.test(message) ? 'skipped' : 'failed',
+      sessionId,
+      error: message,
+    }
+  }
+}
+
+async function resetCliTaskSessionWithArchive(ctx, store, taskId) {
+  const before = store.get().cliTasks.find(task => task.id === taskId)
+  if (before === undefined) return { found: false, archive: null }
+  const oldSessionId = before.archiveOldSession === true
+    && before.target !== null && typeof before.target === 'object'
+    && before.target.kind === 'session'
+    && before.reusePolicy !== null && before.reusePolicy !== undefined
+    ? before.target.sessionId
+    : null
+  await store.mutate(state => {
+    const task = state.cliTasks.find(candidate => candidate.id === taskId)
+    if (task !== undefined) resetCliTaskSession(task)
+  })
+  if (oldSessionId === null) return { found: true, archive: null }
+  const archive = await archiveCliSession(ctx, oldSessionId)
+  if (archive !== null) {
+    await store.mutate(state => {
+      const task = state.cliTasks.find(candidate => candidate.id === taskId)
+      if (task !== undefined) task.lastArchive = { at: Date.now(), ...archive }
+    })
+  }
+  return { found: true, archive }
 }
 
 export function createStateStore() {
@@ -260,8 +349,9 @@ export function createStateStore() {
       if (error && (error.code === 'ENOENT' || error.name === 'SyntaxError')) raw = null
       else throw error
     }
-    state = normalizeState(raw)
-    let changed = false
+    const normalized = normalizeState(raw)
+    state = normalized.state
+    let changed = normalized.migrated === true
     const now = Date.now()
     for (const task of state.cliTasks) {
       if (task.running === true) {
@@ -270,8 +360,17 @@ export function createStateStore() {
         changed = true
       }
       if (task.paused === true) continue
-      if (!Number.isFinite(task.nextRunAt) || task.nextRunAt <= now) {
-        const next = nextRunForTask(task, now)
+      if (!Number.isFinite(task.nextRunAt)) {
+        const next = task.kind === 'prompt' && task.schedule && task.schedule.kind === 'at'
+          ? null
+          : nextRunForTask(task, now)
+        if (task.nextRunAt !== next) {
+          task.nextRunAt = next
+          changed = true
+        }
+      } else if (task.nextRunAt <= now) {
+        const missed = task.kind === 'prompt' ? latestMissedOccurrence(task, now) : null
+        const next = missed !== null ? missed : nextRunForTask(task, now)
         if (task.nextRunAt !== next) {
           task.nextRunAt = next
           changed = true
@@ -322,33 +421,132 @@ function listCliWorkspaces(ctx) {
   }))
 }
 
+function parseClockTime(value) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || '').trim())
+  if (match === null) throw new Error('time must be HH:MM')
+  const hour = Number(match[1])
+  const minute = Number(match[2])
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) throw new Error('time must be HH:MM')
+  return { hour, minute, text: String(hour).padStart(2, '0') + ':' + String(minute).padStart(2, '0') }
+}
+
+function nextDailyOccurrence(time, fromMs) {
+  const clock = parseClockTime(time)
+  const date = new Date(fromMs)
+  date.setHours(clock.hour, clock.minute, 0, 0)
+  if (date.getTime() <= fromMs) date.setDate(date.getDate() + 1)
+  return date.getTime()
+}
+
+function nextWeeklyOccurrence(time, weekdays, fromMs) {
+  const clock = parseClockTime(time)
+  const selected = new Set(weekdays)
+  const date = new Date(fromMs)
+  date.setHours(clock.hour, clock.minute, 0, 0)
+  for (let offset = 0; offset < 8; offset += 1) {
+    const candidate = new Date(date)
+    candidate.setDate(date.getDate() + offset)
+    if (selected.has(candidate.getDay()) && candidate.getTime() > fromMs) return candidate.getTime()
+  }
+  return null
+}
+
+function nextEveryOccurrence(seconds, anchor, fromMs) {
+  const step = Number(seconds) * 1000
+  const start = Number.isFinite(anchor) ? anchor : fromMs
+  if (fromMs < start) return start
+  return start + (Math.floor((fromMs - start) / step) + 1) * step
+}
+
+function nextRunForSchedule(schedule, fromMs, createdAt) {
+  if (schedule === null || typeof schedule !== 'object') return null
+  if (schedule.kind === 'at') return Number.isFinite(schedule.at) && schedule.at > fromMs ? schedule.at : null
+  if (schedule.kind === 'cron') {
+    try { return nextCronOccurrence(schedule.expression, fromMs) } catch { return null }
+  }
+  if (schedule.kind === 'daily') {
+    try { return nextDailyOccurrence(schedule.time, fromMs) } catch { return null }
+  }
+  if (schedule.kind === 'weekly') {
+    try { return nextWeeklyOccurrence(schedule.time, schedule.weekdays, fromMs) } catch { return null }
+  }
+  if (schedule.kind === 'every') return nextEveryOccurrence(schedule.everySeconds, createdAt, fromMs)
+  if (schedule.kind === 'rrule') {
+    try {
+      const parsed = parseRRule(schedule.rrule)
+      const next = parsed.next(fromMs)
+      return next === undefined ? null : Date.parse(next)
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function parseRRule(expression) {
+  const result = RRule.parse(typeof expression === 'string' ? expression : '')
+  if (result.kind !== 'accepted') {
+    throw new Error('invalid rrule: ' + result.reason + ': ' + result.detail)
+  }
+  return result.rule
+}
+
+function latestMissedOccurrence(task, now) {
+  if (task.schedule === null || typeof task.schedule !== 'object') return null
+  if (task.schedule.kind === 'at') return Number.isFinite(task.schedule.at) && task.schedule.at <= now ? task.schedule.at : null
+  if (!Number.isFinite(task.nextRunAt) || task.nextRunAt > now) return null
+  let latest = task.nextRunAt
+  let cursor = latest
+  for (let index = 0; index < 10000; index += 1) {
+    const next = nextRunForSchedule(task.schedule, cursor, task.createdAt)
+    if (!Number.isFinite(next) || next > now) break
+    latest = next
+    cursor = next
+  }
+  return latest
+}
+
 async function validateCliTask(ctx, body, existing) {
   const input = body !== null && typeof body === 'object' ? body : {}
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   if (name === '' || name.length > 160) throw new Error('name must be 1-160 characters')
 
-  const scriptPath = typeof input.scriptPath === 'string' ? input.scriptPath.trim() : ''
-  if (!isAbsolute(scriptPath)) throw new Error('scriptPath must be an absolute path')
-  const scriptStat = await stat(scriptPath)
-  if (!scriptStat.isFile()) throw new Error('scriptPath must point to a file')
-
-  const args = input.args === undefined
-    ? (Array.isArray(existing && existing.args) ? existing.args : [])
-    : input.args
-  if (!Array.isArray(args) || args.length > 64 || args.some(value => typeof value !== 'string' || value.length > 2048)) {
-    throw new Error('args must be an array of at most 64 strings')
-  }
-
+  const kind = input.kind === 'prompt' ? 'prompt'
+    : input.kind === 'cli' || input.kind === undefined
+      ? (existing && existing.kind === 'prompt' ? 'prompt' : 'cli')
+      : null
+  if (kind === null) throw new Error('kind must be "cli" or "prompt"')
   const workspaces = listCliWorkspaces(ctx)
   if (workspaces.length === 0) throw new Error('no DSH workspaces are available')
-  const cwdWorkspaceId = typeof input.cwdWorkspaceId === 'string'
-    ? input.cwdWorkspaceId.trim()
-    : (existing && typeof existing.cwdWorkspaceId === 'string'
-      ? existing.cwdWorkspaceId
-      : (existing && workspaces.find(workspace => workspace.path === existing.cwd)?.id) || '')
-  const cwdWorkspace = workspaces.find(workspace => workspace.id === cwdWorkspaceId)
-  if (cwdWorkspace === undefined) throw new Error('cwdWorkspaceId must select a DSH workspace')
-  const cwd = cwdWorkspace.path
+  let scriptPath = null
+  let args = []
+  let cwd = null
+  let cwdWorkspaceId = null
+  let prompt = null
+  if (kind === 'cli') {
+    scriptPath = typeof input.scriptPath === 'string' ? input.scriptPath.trim() : ''
+    if (!isAbsolute(scriptPath)) throw new Error('scriptPath must be an absolute path')
+    const scriptStat = await stat(scriptPath)
+    if (!scriptStat.isFile()) throw new Error('scriptPath must point to a file')
+    args = input.args === undefined
+      ? (Array.isArray(existing && existing.args) ? existing.args : [])
+      : input.args
+    if (!Array.isArray(args) || args.length > 64 || args.some(value => typeof value !== 'string' || value.length > 2048)) {
+      throw new Error('args must be an array of at most 64 strings')
+    }
+    cwdWorkspaceId = typeof input.cwdWorkspaceId === 'string'
+      ? input.cwdWorkspaceId.trim()
+      : (existing && typeof existing.cwdWorkspaceId === 'string'
+        ? existing.cwdWorkspaceId
+        : (existing && workspaces.find(workspace => workspace.path === existing.cwd)?.id) || '')
+    const cwdWorkspace = workspaces.find(workspace => workspace.id === cwdWorkspaceId)
+    if (cwdWorkspace === undefined) throw new Error('cwdWorkspaceId must select a DSH workspace')
+    cwd = cwdWorkspace.path
+  } else {
+    prompt = typeof input.prompt === 'string' ? input.prompt : ''
+    if (prompt.trim() === '') throw new Error('prompt is required')
+    if (prompt.length > 128 * 1024) throw new Error('prompt is too large')
+  }
 
   const scheduleInput = input.schedule !== null && typeof input.schedule === 'object' ? input.schedule : null
   if (scheduleInput === null) throw new Error('schedule is required')
@@ -359,23 +557,57 @@ async function validateCliTask(ctx, body, existing) {
     const at = Number(scheduleInput.at)
     if (!Number.isFinite(at) || at <= Date.now()) throw new Error('one-shot time must be in the future')
     schedule = { kind: 'at', at }
+  } else if (scheduleInput.kind === 'daily') {
+    schedule = { kind: 'daily', time: parseClockTime(scheduleInput.time).text }
+  } else if (scheduleInput.kind === 'weekly') {
+    const time = parseClockTime(scheduleInput.time).text
+    if (!Array.isArray(scheduleInput.weekdays) || scheduleInput.weekdays.length === 0) {
+      throw new Error('weekly.weekdays must be a non-empty array')
+    }
+    const weekdays = [...new Set(scheduleInput.weekdays.map(Number))]
+    if (weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6)) {
+      throw new Error('weekly.weekdays must be 0 (Sunday) through 6 (Saturday)')
+    }
+    weekdays.sort((a, b) => a - b)
+    schedule = { kind: 'weekly', time, weekdays }
+  } else if (scheduleInput.kind === 'every') {
+    const everySeconds = Number(scheduleInput.everySeconds)
+    if (!Number.isInteger(everySeconds) || everySeconds < 60 || everySeconds > 366 * 24 * 3600) {
+      throw new Error('everySeconds must be between 60 and 31622400')
+    }
+    schedule = { kind: 'every', everySeconds }
+  } else if (scheduleInput.kind === 'rrule') {
+    let parsed
+    try {
+      parsed = parseRRule(scheduleInput.rrule)
+    } catch (error) {
+      throw new Error(errorText(error))
+    }
+    if (parsed.next(Date.now()) === undefined) {
+      throw new Error('rrule must contain an occurrence strictly in the future')
+    }
+    schedule = { kind: 'rrule', rrule: parsed.expression }
   } else {
-    throw new Error('schedule.kind must be "cron" or "at"')
+    throw new Error('schedule.kind must be "cron", "at", "daily", "weekly", "every", or "rrule"')
   }
 
-  const timeoutMs = input.timeoutMs === undefined
-    ? (Number.isFinite(existing && existing.timeoutMs) ? existing.timeoutMs : 60000)
-    : Number(input.timeoutMs)
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > MAX_TIMEOUT_MS) {
-    throw new Error('timeoutMs must be between 1000 and 3600000')
-  }
-
-  const condition = typeof input.condition === 'string' ? input.condition : 'always'
-  if (!['always', 'failure', 'success', 'regex'].includes(condition)) throw new Error('invalid delivery condition')
-  const conditionRegex = typeof input.conditionRegex === 'string' ? input.conditionRegex : ''
-  if (condition === 'regex') {
-    if (conditionRegex === '') throw new Error('conditionRegex is required for regex condition')
-    try { new RegExp(conditionRegex) } catch { throw new Error('conditionRegex is invalid') }
+  let timeoutMs = 60000
+  let condition = 'always'
+  let conditionRegex = ''
+  if (kind === 'cli') {
+    timeoutMs = input.timeoutMs === undefined
+      ? (Number.isFinite(existing && existing.timeoutMs) ? existing.timeoutMs : 60000)
+      : Number(input.timeoutMs)
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > MAX_TIMEOUT_MS) {
+      throw new Error('timeoutMs must be between 1000 and 3600000')
+    }
+    condition = typeof input.condition === 'string' ? input.condition : 'always'
+    if (!['always', 'failure', 'success', 'regex'].includes(condition)) throw new Error('invalid delivery condition')
+    conditionRegex = typeof input.conditionRegex === 'string' ? input.conditionRegex : ''
+    if (condition === 'regex') {
+      if (conditionRegex === '') throw new Error('conditionRegex is required for regex condition')
+      try { new RegExp(conditionRegex) } catch { throw new Error('conditionRegex is invalid') }
+    }
   }
 
   const targetInput = input.target !== null && typeof input.target === 'object' ? input.target : null
@@ -388,6 +620,7 @@ async function validateCliTask(ctx, body, existing) {
   const targetWorkspace = workspaces.find(workspace => workspace.id === targetWorkspaceId)
   if (targetWorkspace === undefined) throw new Error('target.workspaceId must select a DSH workspace')
   let target
+  let reusePolicy = null
   if (targetInput.kind === 'session') {
     const sessionId = typeof targetInput.sessionId === 'string' ? targetInput.sessionId.trim() : ''
     if (sessionId === '') throw new Error('sessionId is required')
@@ -405,42 +638,82 @@ async function validateCliTask(ctx, body, existing) {
       throw new Error('Target Session does not belong to the selected workspace')
     }
     target = { kind: 'session', sessionId, workspaceId: targetWorkspace.id }
+    const policyInput = input.reusePolicy === undefined
+      ? (existing && existing.reusePolicy) || null
+      : input.reusePolicy
+    if (policyInput !== null) {
+      if (policyInput === null || typeof policyInput !== 'object') throw new Error('invalid reusePolicy')
+      if (policyInput.kind === 'permanent') {
+        reusePolicy = { kind: 'permanent' }
+      } else if (policyInput.kind === 'ttl') {
+        const days = Number(policyInput.days)
+        if (!TTL_DAYS.includes(days)) throw new Error('reusePolicy.days must be 1, 7, 30, 60, 90, or 180')
+        const expiresAt = Number(policyInput.expiresAt)
+        reusePolicy = {
+          kind: 'ttl',
+          days,
+          expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + days * DAY_MS,
+        }
+      } else {
+        throw new Error('invalid reusePolicy kind')
+      }
+    }
   } else if (targetInput.kind === 'new_once' || targetInput.kind === 'new') {
+    if (input.reusePolicy !== undefined && input.reusePolicy !== null) {
+      throw new Error('reusePolicy is only valid for a session target')
+    }
     target = { kind: targetInput.kind, workspaceId: targetWorkspace.id }
   } else if (targetInput.kind === 'new_once_ttl') {
+    if (input.reusePolicy !== undefined && input.reusePolicy !== null) {
+      throw new Error('reusePolicy is only valid for a session target')
+    }
     const ttlDays = Number(targetInput.ttlDays)
-    if (![1, 7, 30].includes(ttlDays)) throw new Error('ttlDays must be 1, 7, or 30')
+    if (!TTL_DAYS.includes(ttlDays)) throw new Error('ttlDays must be 1, 7, 30, 60, 90, or 180')
     target = { kind: 'new_once_ttl', ttlDays, workspaceId: targetWorkspace.id }
   } else {
     throw new Error('invalid target kind')
   }
+  const archiveEligible = target.kind === 'new'
+    || target.kind === 'new_once_ttl'
+    || (target.kind === 'session' && reusePolicy !== null && reusePolicy.kind === 'ttl')
+  const archiveOldSession = archiveEligible
+    && (input.archiveOldSession === undefined
+      ? existing !== undefined && existing.archiveOldSession === true
+      : input.archiveOldSession === true)
 
   const promptTemplate = typeof input.promptTemplate === 'string' ? input.promptTemplate : ''
   if (promptTemplate.length > 128 * 1024) throw new Error('promptTemplate is too large')
 
-  const targetChanged = existing === undefined || JSON.stringify(existing.target) !== JSON.stringify(target)
+  const targetChanged = existing === undefined
+    || JSON.stringify(existing.target) !== JSON.stringify(target)
+    || JSON.stringify(existing.reusePolicy || null) !== JSON.stringify(reusePolicy)
+  const createdAt = existing === undefined ? Date.now() : existing.createdAt || Date.now()
   const task = {
-    id: existing === undefined ? 'cli-' + randomUUID() : existing.id,
+    id: existing === undefined ? (kind === 'prompt' ? 'prompt-' : 'cli-') + randomUUID() : existing.id,
+    kind,
     name,
     scriptPath,
     args: args.slice(),
     cwd,
-    cwdWorkspaceId: cwdWorkspace.id,
+    cwdWorkspaceId,
+    prompt,
     schedule,
     timeoutMs,
     condition,
     conditionRegex,
     target,
-    promptTemplate,
+    reusePolicy,
+    archiveOldSession,
+    promptTemplate: kind === 'cli' ? promptTemplate : null,
     paused: existing === undefined ? false : existing.paused === true,
     running: existing === undefined ? false : existing.running === true,
     runStartedAt: existing === undefined ? null : existing.runStartedAt || null,
-    nextRunAt: nextRunForTask({ schedule }),
+    nextRunAt: nextRunForTask({ schedule, createdAt }),
     lastRunAt: existing === undefined ? null : existing.lastRunAt || null,
     lastRunId: existing === undefined ? null : existing.lastRunId || null,
-    currentSessionId: targetChanged ? null : (existing && existing.currentSessionId) || null,
-    currentSessionCreatedAt: targetChanged ? null : (existing && existing.currentSessionCreatedAt) || null,
-    createdAt: existing === undefined ? Date.now() : existing.createdAt || Date.now(),
+    currentSessionId: target.kind === 'session' || targetChanged ? null : (existing && existing.currentSessionId) || null,
+    currentSessionCreatedAt: target.kind === 'session' || targetChanged ? null : (existing && existing.currentSessionCreatedAt) || null,
+    createdAt,
     updatedAt: Date.now(),
   }
   return task
@@ -582,20 +855,32 @@ async function deliverCliPrompt(ctx, task, text) {
     : undefined
   const targetWorkspacePath = targetWorkspace && targetWorkspace.path ? targetWorkspace.path : null
   if (target.kind === 'session') {
-    sessionId = target.sessionId
+    const policy = task.reusePolicy
+    if (policy && policy.kind === 'ttl' && (!Number.isFinite(policy.expiresAt) || Date.now() >= policy.expiresAt)) {
+      if (targetWorkspacePath === null) return { ok: false, error: 'Target workspace is unavailable', sessionId: null, reusable: null, messageId: null }
+      const now = Date.now()
+      sessionId = 'session-' + randomUUID()
+      reusable = {
+        sessionId,
+        createdAt: now,
+        policy: { kind: 'ttl', days: policy.days, expiresAt: now + policy.days * DAY_MS },
+      }
+    } else {
+      sessionId = target.sessionId
+    }
   } else if (target.kind === 'new') {
     if (targetWorkspacePath === null) return { ok: false, error: 'Target workspace is unavailable', sessionId: null, reusable: null, messageId: null }
     sessionId = 'session-' + randomUUID()
   } else {
-    const ttlMs = target.kind === 'new_once_ttl' ? target.ttlDays * DAY_MS : null
-    const expired = ttlMs !== null && task.currentSessionId !== null
-      && (!Number.isFinite(task.currentSessionCreatedAt) || Date.now() - task.currentSessionCreatedAt >= ttlMs)
-    if (!task.currentSessionId || expired) {
-      if (targetWorkspacePath === null) return { ok: false, error: 'Target workspace is unavailable', sessionId: null, reusable: null, messageId: null }
-      sessionId = 'session-' + randomUUID()
-      reusable = { sessionId, createdAt: Date.now() }
-    } else {
-      sessionId = task.currentSessionId
+    if (targetWorkspacePath === null) return { ok: false, error: 'Target workspace is unavailable', sessionId: null, reusable: null, messageId: null }
+    const now = Date.now()
+    sessionId = 'session-' + randomUUID()
+    reusable = {
+      sessionId,
+      createdAt: now,
+      policy: target.kind === 'new_once_ttl'
+        ? { kind: 'ttl', days: target.ttlDays, expiresAt: now + target.ttlDays * DAY_MS }
+        : { kind: 'permanent' },
     }
   }
 
@@ -640,10 +925,32 @@ async function deliverCliPrompt(ctx, task, text) {
 }
 
 async function executeCliTask(ctx, store, snapshot, manual) {
-  const script = await runCliScript(snapshot)
-  const conditionMatched = conditionMatches(snapshot, script)
+  const promptTask = snapshot.kind === 'prompt'
+  let script
+  if (promptTask) {
+    const now = Date.now()
+    script = {
+      status: 'success', exitCode: null, signal: null, timedOut: false,
+      startedAt: now, endedAt: now, durationMs: 0,
+      stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, error: null,
+    }
+  } else {
+    script = await runCliScript(snapshot)
+  }
+  const conditionMatched = promptTask ? true : conditionMatches(snapshot, script)
   let delivery = { status: 'skipped', reason: 'condition' }
-  if (conditionMatched) {
+  if (promptTask) {
+    const prompt = typeof snapshot.prompt === 'string' ? snapshot.prompt : ''
+    if (prompt.trim() === '') {
+      delivery = { status: 'skipped', reason: 'empty-prompt' }
+    } else {
+      const result = await deliverCliPrompt(ctx, snapshot, prompt)
+      delivery = result.ok
+        ? { status: 'delivered', sessionId: result.sessionId, messageId: result.messageId, createdAt: result.reusable ? result.reusable.createdAt : null }
+        : { status: 'failed', error: result.error, sessionId: result.sessionId || null }
+      delivery.reusable = result.reusable || null
+    }
+  } else if (conditionMatched) {
     const prompt = renderCliPrompt(snapshot, script)
     if (prompt.trim() === '') {
       delivery = { status: 'skipped', reason: 'empty-prompt' }
@@ -659,12 +966,14 @@ async function executeCliTask(ctx, store, snapshot, manual) {
     id: 'run-' + randomUUID(),
     taskId: snapshot.id,
     taskName: snapshot.name,
+    kind: promptTask ? 'prompt' : 'cli',
     manual: manual === true,
+    scheduledAt: snapshot.scheduledAt,
     startedAt: script.startedAt,
-    endedAt: script.endedAt,
-    durationMs: script.durationMs,
-    status: script.status,
-    exitCode: script.exitCode,
+    endedAt: promptTask ? Date.now() : script.endedAt,
+    durationMs: promptTask ? Math.max(0, Date.now() - script.startedAt) : script.durationMs,
+    status: promptTask ? (delivery.status === 'delivered' ? 'success' : 'failed') : script.status,
+    exitCode: promptTask ? null : script.exitCode,
     signal: script.signal,
     timedOut: script.timedOut,
     stdout: script.stdout,
@@ -677,17 +986,53 @@ async function executeCliTask(ctx, store, snapshot, manual) {
   }
   const reusable = delivery.reusable || null
   delete delivery.reusable
+  const currentBefore = store.get().cliTasks.find(task => task.id === snapshot.id)
+  const sameTarget = currentBefore !== undefined
+    && JSON.stringify(currentBefore.target || null) === JSON.stringify(snapshot.target || null)
+    && JSON.stringify(currentBefore.reusePolicy || null) === JSON.stringify(snapshot.reusePolicy || null)
+  const ttlExpired = snapshot.target.kind === 'session'
+    && snapshot.reusePolicy !== null
+    && snapshot.reusePolicy !== undefined
+    && snapshot.reusePolicy.kind === 'ttl'
+    && (!Number.isFinite(snapshot.reusePolicy.expiresAt) || Date.now() >= snapshot.reusePolicy.expiresAt)
+  let archive = null
+  if (snapshot.archiveOldSession === true && sameTarget) {
+    if (snapshot.target.kind === 'new') {
+      const oldSessionId = typeof snapshot.currentSessionId === 'string' ? snapshot.currentSessionId : null
+      const rotated = delivery.status !== 'skipped' && typeof delivery.sessionId === 'string' && delivery.sessionId !== ''
+      if (oldSessionId !== null && rotated) archive = await archiveCliSession(ctx, oldSessionId)
+    } else if (ttlExpired && reusable !== null) {
+      archive = await archiveCliSession(ctx, snapshot.target.sessionId)
+    }
+  }
+  if (archive !== null) run.archive = archive
   await store.mutate(state => {
     const current = state.cliTasks.find(task => task.id === snapshot.id)
     if (current !== undefined) {
       current.running = false
       current.runStartedAt = null
-      current.lastRunAt = script.endedAt
+      current.lastRunAt = promptTask ? run.endedAt : script.endedAt
       current.lastRunId = run.id
-      if (reusable && (current.target.kind === 'new_once' || current.target.kind === 'new_once_ttl')) {
-        current.currentSessionId = reusable.sessionId
-        current.currentSessionCreatedAt = reusable.createdAt
+      if (reusable && sameTarget
+        && (snapshot.target.kind === 'new_once'
+          || snapshot.target.kind === 'new_once_ttl'
+          || (snapshot.target.kind === 'session' && snapshot.reusePolicy && snapshot.reusePolicy.kind === 'ttl'))) {
+        current.target = {
+          kind: 'session',
+          sessionId: reusable.sessionId,
+          workspaceId: snapshot.target.workspaceId,
+        }
+        current.reusePolicy = reusable.policy || null
+        current.currentSessionId = null
+        current.currentSessionCreatedAt = null
       }
+      if (sameTarget && snapshot.target.kind === 'new'
+        && delivery.status !== 'skipped'
+        && typeof delivery.sessionId === 'string' && delivery.sessionId !== '') {
+        current.currentSessionId = delivery.sessionId
+        current.currentSessionCreatedAt = null
+      }
+      if (archive !== null) current.lastArchive = { at: Date.now(), ...archive }
     }
     state.cliRuns.push(run)
     if (state.cliRuns.length > MAX_RUNS) state.cliRuns = state.cliRuns.slice(-MAX_RUNS)
@@ -701,10 +1046,13 @@ async function startCliTask(ctx, store, taskId, manual = false) {
     if (task === undefined || task.running === true) return null
     if (task.paused === true && !manual) return null
     const now = Date.now()
+    const scheduledAt = manual ? now : task.nextRunAt
     task.running = true
     task.runStartedAt = now
     if (!manual) task.nextRunAt = nextRunForTask(task, now)
-    return JSON.parse(JSON.stringify(task))
+    const snapshot = JSON.parse(JSON.stringify(task))
+    snapshot.scheduledAt = Number.isFinite(scheduledAt) ? scheduledAt : now
+    return snapshot
   })
   if (started === null) return false
   void executeCliTask(ctx, store, started, manual).catch(async error => {
@@ -860,6 +1208,11 @@ export function createCliRouteHandler(ctx, store) {
           sendJson(res, 404, { ok: false, code: 'not_found', message: 'Task not found.' })
           return
         }
+        if (action === 'reset_session') {
+          const result = await resetCliTaskSessionWithArchive(ctx, store, id)
+          sendJson(res, 200, { ok: true, ...(result.archive === null ? {} : { archive: result.archive }) })
+          return
+        }
         await store.mutate(state => {
           const task = state.cliTasks.find(candidate => candidate.id === id)
           if (task === undefined) return
@@ -867,9 +1220,6 @@ export function createCliRouteHandler(ctx, store) {
           else if (action === 'resume') {
             task.paused = false
             task.nextRunAt = nextRunForTask(task, Date.now())
-          } else {
-            task.currentSessionId = null
-            task.currentSessionCreatedAt = null
           }
         })
         sendJson(res, 200, { ok: true })
@@ -1005,11 +1355,15 @@ const CLI_TASK_CREATE_PROPERTIES = {
   cwdWorkspaceId: { type: 'string', description: 'DSH workspace id whose directory is the script cwd. Use cli_workspace_list first.' },
   schedule: {
     type: 'object',
-    description: 'Either { kind: "cron", expression } or { kind: "at", at: epochMillis }.',
+    description: 'Schedule: {kind:"cron", expression}, {kind:"at", at}, {kind:"daily", time}, {kind:"weekly", time, weekdays}, {kind:"every", everySeconds}, or {kind:"rrule", rrule}.',
     properties: {
-      kind: { type: 'string', enum: ['cron', 'at'] },
+      kind: { type: 'string', enum: ['cron', 'at', 'daily', 'weekly', 'every', 'rrule'] },
       expression: { type: 'string', description: 'Five-field cron expression in Host local time.' },
       at: { type: 'integer', description: 'One-shot epoch milliseconds; must be in the future.' },
+      time: { type: 'string', description: 'HH:MM in Host local time for daily/weekly.' },
+      weekdays: { type: 'array', items: { type: 'integer', enum: [0, 1, 2, 3, 4, 5, 6] }, description: 'Weekdays, 0=Sunday through 6=Saturday.' },
+      everySeconds: { type: 'integer', description: 'Fixed interval seconds (minimum 60).' },
+      rrule: { type: 'string', description: 'Official-style two-line DTSTART/RRULE expression for kind rrule.' },
     },
     required: ['kind'],
     additionalProperties: false,
@@ -1024,12 +1378,13 @@ const CLI_TASK_CREATE_PROPERTIES = {
       kind: { type: 'string', enum: ['session', 'new_once', 'new_once_ttl', 'new'] },
       workspaceId: { type: 'string', description: 'DSH workspace id for the target. Use cli_workspace_list first.' },
       sessionId: { type: 'string', description: 'Existing Session id for kind session.' },
-      ttlDays: { type: 'integer', enum: [1, 7, 30], description: 'Reuse window for kind new_once_ttl.' },
+      ttlDays: { type: 'integer', enum: [1, 7, 30, 60, 90, 180], description: 'Reuse window for kind new_once_ttl.' },
     },
     required: ['kind', 'workspaceId'],
     additionalProperties: false,
   },
   promptTemplate: { type: 'string', description: 'Prompt template. Supports {{jobName}}, {{command}}, {{exitCode}}, {{stdout}}, {{stderr}}, {{output}}, {{durationMs}}, {{startedAt}}, {{endedAt}}, {{result}}.' },
+  archiveOldSession: { type: 'boolean', description: 'Archive the old Session when a TTL or every-run target rotates.' },
 }
 
 const CLI_TASK_EDIT_PROPERTIES = {
@@ -1045,6 +1400,25 @@ const CLI_TASK_EDIT_PROPERTIES = {
   conditionRegex: { type: 'string' },
   target: CLI_TASK_CREATE_PROPERTIES.target,
   promptTemplate: { type: 'string' },
+  archiveOldSession: { type: 'boolean' },
+}
+
+const PROMPT_TASK_CREATE_PROPERTIES = {
+  name: { type: 'string', description: 'Task name.' },
+  prompt: { type: 'string', description: 'Prompt delivered to the target Session at each occurrence.' },
+  schedule: CLI_TASK_CREATE_PROPERTIES.schedule,
+  target: CLI_TASK_CREATE_PROPERTIES.target,
+  archiveOldSession: { type: 'boolean', description: 'Archive the old Session when a TTL or every-run target rotates.' },
+}
+
+const PROMPT_TASK_EDIT_PROPERTIES = {
+  id: { type: 'string', description: 'Prompt task id.' },
+  action: { type: 'string', enum: ['update', 'delete', 'pause', 'resume', 'reset_session'] },
+  name: { type: 'string' },
+  prompt: { type: 'string' },
+  schedule: CLI_TASK_CREATE_PROPERTIES.schedule,
+  target: CLI_TASK_CREATE_PROPERTIES.target,
+  archiveOldSession: { type: 'boolean' },
 }
 
 /**
@@ -1060,7 +1434,7 @@ export function createCliTools(ctx, store) {
     ['name', 'scriptPath', 'cwdWorkspaceId', 'schedule', 'target'],
     async args => {
       await store.ready
-      const task = await validateCliTask(ctx, args, undefined)
+      const task = await validateCliTask(ctx, { ...args, kind: 'cli' }, undefined)
       await store.mutate(state => { state.cliTasks.push(task) })
       return task
     },
@@ -1088,7 +1462,8 @@ export function createCliTools(ctx, store) {
         const limit = Number.isFinite(args.limit) ? Math.max(1, Math.min(100, args.limit)) : 20
         const offset = Number.isFinite(args.offset) ? Math.max(0, args.offset) : 0
         const status = args.status === undefined ? 'all' : args.status
-        const all = store.get().cliTasks.filter(task => status === 'all' || cliToolTaskStatus(task) === status)
+        const all = store.get().cliTasks.filter(task => (task.kind || 'cli') === 'cli'
+          && (status === 'all' || cliToolTaskStatus(task) === status))
         return { total: all.length, tasks: all.slice(offset, offset + limit) }
       },
     ),
@@ -1100,7 +1475,7 @@ export function createCliTools(ctx, store) {
       async args => {
         await store.ready
         const task = store.get().cliTasks.find(candidate => candidate.id === args.id)
-        if (task === undefined) throw new Error('CLI task not found')
+        if (task === undefined || (task.kind || 'cli') !== 'cli') throw new Error('CLI task not found')
         const runs = store.get().cliRuns.filter(run => run.taskId === task.id).reverse().slice(0, 3)
         return { task, recentRuns: runs }
       },
@@ -1114,12 +1489,16 @@ export function createCliTools(ctx, store) {
       async args => {
         await store.ready
         const existing = store.get().cliTasks.find(task => task.id === args.id)
-        if (existing === undefined) throw new Error('CLI task not found')
+        if (existing === undefined || (existing.kind || 'cli') !== 'cli') throw new Error('CLI task not found')
         if (args.action === 'delete') {
           await store.mutate(state => { state.cliTasks = state.cliTasks.filter(task => task.id !== args.id) })
           return { deleted: true, id: args.id }
         }
         if (args.action === 'pause' || args.action === 'resume' || args.action === 'reset_session') {
+          if (args.action === 'reset_session') {
+            const result = await resetCliTaskSessionWithArchive(ctx, store, args.id)
+            return { updated: true, id: args.id, action: args.action, ...(result.archive === null ? {} : { archive: result.archive }) }
+          }
           await store.mutate(state => {
             const task = state.cliTasks.find(candidate => candidate.id === args.id)
             if (task === undefined) return
@@ -1127,9 +1506,6 @@ export function createCliTools(ctx, store) {
             else if (args.action === 'resume') {
               task.paused = false
               task.nextRunAt = nextRunForTask(task, Date.now())
-            } else {
-              task.currentSessionId = null
-              task.currentSessionCreatedAt = null
             }
           })
           return { updated: true, id: args.id, action: args.action }
@@ -1146,6 +1522,7 @@ export function createCliTools(ctx, store) {
           conditionRegex: args.conditionRegex === undefined ? existing.conditionRegex : args.conditionRegex,
           target: args.target === undefined ? existing.target : args.target,
           promptTemplate: args.promptTemplate === undefined ? existing.promptTemplate : args.promptTemplate,
+          archiveOldSession: args.archiveOldSession === undefined ? existing.archiveOldSession === true : args.archiveOldSession === true,
         }
         const task = await validateCliTask(ctx, input, existing)
         await store.mutate(state => {
@@ -1162,6 +1539,8 @@ export function createCliTools(ctx, store) {
       ['id'],
       async args => {
         await store.ready
+        const task = store.get().cliTasks.find(candidate => candidate.id === args.id)
+        if (task === undefined || (task.kind || 'cli') !== 'cli') throw new Error('CLI task not found')
         const started = await startCliTask(ctx, store, args.id, true)
         if (!started) throw new Error('CLI task is running or does not exist')
         return { accepted: true, id: args.id }
@@ -1178,7 +1557,132 @@ export function createCliTools(ctx, store) {
       async args => {
         await store.ready
         const task = store.get().cliTasks.find(candidate => candidate.id === args.id)
-        if (task === undefined) throw new Error('CLI task not found')
+        if (task === undefined || (task.kind || 'cli') !== 'cli') throw new Error('CLI task not found')
+        const limit = Number.isFinite(args.limit) ? Math.max(1, Math.min(20, args.limit)) : 10
+        return {
+          taskId: task.id,
+          runs: store.get().cliRuns.filter(run => run.taskId === task.id).reverse().slice(0, limit),
+        }
+      },
+    ),
+    cliTool(
+      'prompt_task_list',
+      'List Host-scheduled prompt tasks. Read-only. Prompt tasks deliver a prompt to a Session without running a script.',
+      {
+        status: { type: 'string', enum: ['active', 'paused', 'ended', 'all'], description: 'Filter by prompt task status.' },
+        limit: { type: 'integer', description: 'Page size, default 20, maximum 100.' },
+        offset: { type: 'integer', description: 'Page offset.' },
+      },
+      [],
+      async args => {
+        await store.ready
+        const limit = Number.isFinite(args.limit) ? Math.max(1, Math.min(100, args.limit)) : 20
+        const offset = Number.isFinite(args.offset) ? Math.max(0, args.offset) : 0
+        const status = args.status === undefined ? 'all' : args.status
+        const all = store.get().cliTasks.filter(task => task.kind === 'prompt'
+          && (status === 'all' || cliToolTaskStatus(task) === status))
+        return { total: all.length, tasks: all.slice(offset, offset + limit) }
+      },
+    ),
+    cliTool(
+      'prompt_task_view',
+      'View one Host-scheduled prompt task and its most recent delivery records. Read-only.',
+      { id: { type: 'string' } },
+      ['id'],
+      async args => {
+        await store.ready
+        const task = store.get().cliTasks.find(candidate => candidate.id === args.id)
+        if (task === undefined || task.kind !== 'prompt') throw new Error('Prompt task not found')
+        const runs = store.get().cliRuns.filter(run => run.taskId === task.id).reverse().slice(0, 3)
+        return { task, recentRuns: runs }
+      },
+    ),
+    cliTool(
+      'prompt_task_create',
+      'Create a Host-scheduled prompt task. Only use at the user\'s explicit request. It delivers a prompt to a Session at each occurrence; use cli_workspace_list to discover workspace ids.',
+      PROMPT_TASK_CREATE_PROPERTIES,
+      ['name', 'prompt', 'schedule', 'target'],
+      async args => {
+        await store.ready
+        const task = await validateCliTask(ctx, { ...args, kind: 'prompt' }, undefined)
+        await store.mutate(state => { state.cliTasks.push(task) })
+        return task
+      },
+    ),
+    cliTool(
+      'prompt_task_edit',
+      'Update, pause, resume, reset a reusable session, or delete a prompt task. Only use at the user\'s explicit request.',
+      PROMPT_TASK_EDIT_PROPERTIES,
+      ['id', 'action'],
+      async args => {
+        await store.ready
+        const existing = store.get().cliTasks.find(task => task.id === args.id)
+        if (existing === undefined || existing.kind !== 'prompt') throw new Error('Prompt task not found')
+        if (args.action === 'delete') {
+          await store.mutate(state => { state.cliTasks = state.cliTasks.filter(task => task.id !== args.id) })
+          return { deleted: true, id: args.id }
+        }
+        if (args.action === 'pause' || args.action === 'resume' || args.action === 'reset_session') {
+          if (args.action === 'reset_session') {
+            const result = await resetCliTaskSessionWithArchive(ctx, store, args.id)
+            return { updated: true, id: args.id, action: args.action, ...(result.archive === null ? {} : { archive: result.archive }) }
+          }
+          await store.mutate(state => {
+            const task = state.cliTasks.find(candidate => candidate.id === args.id)
+            if (task === undefined) return
+            if (args.action === 'pause') task.paused = true
+            else if (args.action === 'resume') {
+              task.paused = false
+              task.nextRunAt = nextRunForTask(task, Date.now())
+            }
+          })
+          return { updated: true, id: args.id, action: args.action }
+        }
+        if (existing.running === true) throw new Error('A running prompt task cannot be edited')
+        const target = args.target === undefined ? existing.target : args.target
+        const input = {
+          kind: 'prompt',
+          name: args.name === undefined ? existing.name : args.name,
+          prompt: args.prompt === undefined ? existing.prompt : args.prompt,
+          schedule: args.schedule === undefined ? existing.schedule : args.schedule,
+          target,
+          reusePolicy: target.kind === 'session' ? existing.reusePolicy || null : null,
+          archiveOldSession: args.archiveOldSession === undefined ? existing.archiveOldSession === true : args.archiveOldSession === true,
+        }
+        const task = await validateCliTask(ctx, input, existing)
+        await store.mutate(state => {
+          const index = state.cliTasks.findIndex(candidate => candidate.id === args.id)
+          if (index !== -1) state.cliTasks[index] = task
+        })
+        return task
+      },
+    ),
+    cliTool(
+      'prompt_task_run',
+      'Run one prompt task immediately. Only use at the user\'s explicit request.',
+      { id: { type: 'string' } },
+      ['id'],
+      async args => {
+        await store.ready
+        const task = store.get().cliTasks.find(candidate => candidate.id === args.id)
+        if (task === undefined || task.kind !== 'prompt') throw new Error('Prompt task not found')
+        const started = await startCliTask(ctx, store, args.id, true)
+        if (!started) throw new Error('Prompt task is running or does not exist')
+        return { accepted: true, id: args.id }
+      },
+    ),
+    cliTool(
+      'prompt_task_logs',
+      'Read recent prompt delivery records for one prompt task. Read-only.',
+      {
+        id: { type: 'string' },
+        limit: { type: 'integer', description: 'Number of runs, default 10, maximum 20.' },
+      },
+      ['id'],
+      async args => {
+        await store.ready
+        const task = store.get().cliTasks.find(candidate => candidate.id === args.id)
+        if (task === undefined || task.kind !== 'prompt') throw new Error('Prompt task not found')
         const limit = Number.isFinite(args.limit) ? Math.max(1, Math.min(20, args.limit)) : 10
         return {
           taskId: task.id,

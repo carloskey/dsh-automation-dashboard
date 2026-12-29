@@ -6,7 +6,6 @@ English | [中文](README.zh.md)
 
 ![Dark theme](docs/dashboard-dark.png)
 
-![Prompt tasks with RRULE scheduling](docs/prompt-tasks.png)
 
 <sub>Screenshots are sample data rendered from the real component, not a live capture.</sub>
 

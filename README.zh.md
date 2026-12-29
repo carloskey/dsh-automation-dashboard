@@ -6,7 +6,6 @@
 
 ![深色主题](docs/dashboard-dark.png)
 
-![提示词任务与 RRULE 排期](docs/prompt-tasks.png)
 
 <sub>截图为示例数据下的真实组件渲染，不是运行中页面的实拍。</sub>
 

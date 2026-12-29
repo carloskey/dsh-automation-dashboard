@@ -65,7 +65,11 @@ owner-only.
   TTL/archiving controls as prompt tasks are available here.
 - **Run-log lanes** include prompt and CLI tasks alongside official tasks,
   marked with `PROMPT` and `CLI` badges; run points distinguish delivered,
-  failed, and skipped runs.
+  failed, and skipped runs. A skipped CLI run is a solid slate point: the
+  script executed successfully, but its delivery condition or empty prompt
+  skipped delivery. Within each group, running lanes lead, waiting lanes follow
+  their next occurrence time, and paused/ended lanes without a next occurrence
+  sort by title.
 - **Crontab** — Linux only, default off; when on it reads only the current
   user's `crontab -l` and collects the checked jobs' public schedules. It never
   edits or executes crontab jobs.
